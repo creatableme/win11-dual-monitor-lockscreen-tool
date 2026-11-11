@@ -49,6 +49,11 @@ public sealed class MainForm : Form
     private TableLayoutPanel? _content;
     private Control? _statusBar;
 
+    /// <summary>窗口校正的防抖计时器：动作停止后才动窗口，拖动过程中不触发。</summary>
+    private readonly System.Windows.Forms.Timer _windowGuard = new() { Interval = 180 };
+    private bool _adjustingWindow;
+    private bool _wasMaximized;
+
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
     private static readonly Size DesignClientSize = new(1120, 760);
 
@@ -72,39 +77,160 @@ public sealed class MainForm : Form
 
         BuildUi();
 
+        _windowGuard.Tick += (_, _) =>
+        {
+            _windowGuard.Stop();
+            ClampUnlessDragging();
+        };
+
         DragEnter += OnDragEnter;
         DragDrop += OnDragDrop;
         FormClosed += (_, _) => DisposeImages();
     }
 
     /// <summary>
-    /// 高 DPI 下按设计尺寸放大后的窗口可能超过屏幕，这里收敛到工作区，避免窗口被裁掉。
-    /// 必须在 AutoScale 之后执行，所以放在 OnShown 而不是 OnLoad。
+    /// 申请一次延迟校正。防抖：拖动过程中不执行，等动作停下来再说。
     /// </summary>
-    private void ClampToWorkArea()
+    private void ScheduleWindowGuard()
     {
-        Rectangle workArea = (Screen.FromControl(this) ?? Screen.PrimaryScreen)!.WorkingArea;
-        int width = Math.Min(Width, (int)(workArea.Width * 0.96));
-        int height = Math.Min(Height, (int)(workArea.Height * 0.94));
-        if (width != Width || height != Height)
+        if (IsDisposed || !IsHandleCreated)
         {
-            Size = new Size(width, height);
+            return;
         }
 
-        // 高 DPI 放大后可能压到屏幕边缘，把窗口整体挪回当前屏幕的工作区。
-        int x = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
-        int y = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
-        if (x != Left || y != Top)
+        _windowGuard.Stop();
+        _windowGuard.Start();
+    }
+
+    /// <summary>
+    /// 校正一次普通窗口：按所在屏幕的工作区收尺寸（不超过 96% × 94%），
+    /// 再把窗口整体挪回屏内，保证下沿和底部状态栏完整可见。
+    /// 最大化/最小化交给系统；内容区的纵向滚动不受影响，这里只动窗口本身。
+    /// 用户正按着左键（拖标题栏或拉边框）时不动窗口，改成排队等松手。
+    /// </summary>
+    private void ClampUnlessDragging()
+    {
+        if (IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal)
         {
-            Location = new Point(x, y);
+            return;
         }
+
+        if ((Control.MouseButtons & MouseButtons.Left) != 0)
+        {
+            ScheduleWindowGuard();
+            return;
+        }
+
+        Rectangle workArea = (Screen.FromControl(this) ?? Screen.PrimaryScreen)!.WorkingArea;
+        int maxWidth = (int)(workArea.Width * 0.96);
+        int maxHeight = (int)(workArea.Height * 0.94);
+
+        // 收尺寸会让滚动容器把焦点控件滚进视野，看起来像内容被顶走；这里记下原位置，布局后还回去。
+        Point scroll = _scroll is null
+            ? Point.Empty
+            : new Point(-_scroll.AutoScrollPosition.X, -_scroll.AutoScrollPosition.Y);
+
+        _adjustingWindow = true;
+        try
+        {
+            Size target = new(Math.Min(Width, maxWidth), Math.Min(Height, maxHeight));
+            bool resized = target != Size;
+            if (resized)
+            {
+                Size = target;
+            }
+
+            int x = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+            int y = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+            if (x != Left || y != Top)
+            {
+                Location = new Point(x, y);
+            }
+
+            if (resized && _scroll is not null)
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (_scroll is not null && !_scroll.IsDisposed)
+                    {
+                        _scroll.AutoScrollPosition = scroll;
+                    }
+                }));
+            }
+        }
+        finally
+        {
+            _adjustingWindow = false;
+        }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+
+        // 跨屏后 WinForms 会按新 DPI 放大窗口，尺寸可能超出目标屏幕工作区。
+        // 等本次缩放的尺寸真正落地后再校正；拖动中会被推后到松手。
+        BeginInvoke(new Action(ClampUnlessDragging));
+        ScheduleWindowGuard();
+    }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+
+        // 拖动或拉伸结束（WM_EXITSIZEMOVE）：此时窗口已停稳，立即复核一次。
+        BeginInvoke(new Action(ClampUnlessDragging));
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+
+        if (_adjustingWindow)
+        {
+            return;
+        }
+
+        if (WindowState == FormWindowState.Maximized)
+        {
+            _wasMaximized = true;
+            return;
+        }
+
+        if (WindowState != FormWindowState.Normal)
+        {
+            return;
+        }
+
+        // 最大化还原后窗口会回到最大化前的尺寸；此外 DPI 缩放可能晚于布局一步落地，
+        // 这两种情况都复核一遍，只有真的超出工作区才排队校正（不溢出就完全不碰窗口）。
+        bool restored = _wasMaximized;
+        _wasMaximized = false;
+        if (restored || !FitsCurrentWorkArea())
+        {
+            BeginInvoke(new Action(ClampUnlessDragging));
+        }
+    }
+
+    private bool FitsCurrentWorkArea()
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return true;
+        }
+
+        Rectangle workArea = (Screen.FromControl(this) ?? Screen.PrimaryScreen)!.WorkingArea;
+        return Left >= workArea.Left && Top >= workArea.Top
+            && Right <= workArea.Right && Bottom <= workArea.Bottom;
     }
 
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
 
-        BeginInvoke(new Action(ClampToWorkArea));
+        // 首次显示时窗口已按当前 DPI 缩放，可能超出工作区：先直接校正，再补一次。
+        ClampUnlessDragging();
+        BeginInvoke(new Action(ClampUnlessDragging));
         RefreshDisplays();
         UpdateComponentStatus();
 

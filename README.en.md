@@ -24,6 +24,8 @@ dotnet run --project src/DualLockScreen.Gui
 
 - Displays are read at physical pixel size (PerMonitorV2) and labelled with device name, resolution and aspect ratio.
 - The window lays content out at its natural height: extra space enlarges the previews, and a window too small (or a high-DPI monitor) gets scrollbars instead of squeezed controls or clipped buttons. Verified at 100%, 200%, maximized and a narrow window.
+- A normal window is re-checked against the target monitor's work area after a cross-monitor move (100% ↔ 200%), after a drag/resize ends, and after restoring from maximized: the size is capped first, then the window is moved back inside, so the bottom edge and status bar are never cut off. Nothing moves while the mouse button is held; maximized/minimized stay under system control.
+- The correction only touches the window frame: vertical scrolling still works as before, and the scroll offset is preserved so the heading is not pushed out of view.
 - The header line reports the display count, extend mode and Windows version. The version is derived from the build number, because `ProductName` still says "Windows 10" on Windows 11 — e.g. `Windows 11 25H2 (build 26200)`.
 - The secondary preview uses the same centre-crop formula as `Export-FittedWallpaper.ps1`. That formula exists once in C# and is shared by the preview and the export, so what you see is the PNG that gets written.
 - Apply generates the cropped copy at the secondary resolution, writes the original path to Microzello's `%APPDATA%\LockScreenWallpaper\settings.json`, and the cropped path to VoidVolker's `%ProgramData%\VoidVolker\LockScreen\settings.json` (`wallpaperMode=one`, which only affects non-primary displays).
@@ -54,6 +56,8 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
   --image samples/sample-wallpaper-16x9.png `
   --config-root .\work\apply-check --result .\work\apply-check.json
 ~~~
+
+Delivered screenshots use the sample wallpaper with `--demo-paths`: `docs/images/gui-sample.png` (started at 100%), `docs/images/gui-sample-200.png` (dragged from the 100% monitor to the 200% monitor) and `docs/images/gui-sample-200-restored.png` (restored after maximizing on the 200% monitor).
 
 `--apply-check` runs 16 checks in a temporary config root: cancel keeps both configs byte-identical; a successful apply writes both paths and preserves upstream fields; re-applying the same image is idempotent; **re-applying a different image after a refused write leaves the previous crop untouched (SHA-256 compared)**; a failed restore names the file; the elevated entry rejects `--config-root`, images outside the fixed output directory, non-PNG files and forged PNG signatures (with the real config's SHA-256 compared before and after); only `wallpaper` and `wallpaperMode` change; and a lost child result is resolved by reading the real configs — reported as applied when the write landed, rolled back when it did not. Two further checks cover a declined prompt whose rollback fails (the message must name the unrestored file) and a timeout that cannot be confirmed (the crop is kept and the config is reported as unconfirmed).
 
