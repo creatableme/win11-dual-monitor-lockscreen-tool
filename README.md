@@ -33,6 +33,7 @@ dotnet run --project src/DualLockScreen.Gui
 - 界面按内容高度排布：窗口富余时自动放大预览填满空间；窗口偏小或高 DPI 放不下时出现滚动条，不会压缩控件、也不会裁掉按钮。主屏 100%、副屏 200% 缩放、最大化与窄窗口都已实测。
 - 普通窗口在跨屏（100% ↔ 200%）、拖动/拉伸结束、最大化还原之后，都会按所在屏幕的工作区复核一次：先收尺寸再挪回屏内，窗口下沿和底部状态栏不会被屏幕边缘切掉。拖动过程中不调整窗口，只是等到松手；最大化/最小化仍交给系统。
 - 校正只改窗口本身，内容区的纵向滚动照旧；收尺寸时会把滚动位置还原，不会把标题顶出视野。
+- 跨屏缩放期间会挂起整棵控件树的布局、临时关掉自动滚动，并推迟窗口校正到缩放落定之后：DPI 缩放处理从约 3.5 s 降到约 0.4 s。预览高度同步不再由内容尺寸变化反向触发（原来会形成「改高度 → 重排 → 再改高度」的循环，一次拖动里触发上百次），拖动中也不再同步预览高度。
 - 顶部信息行显示"显示器数量 · 扩展模式 · Windows 版本"。版本按 build 号判定（Windows 11 的注册表 `ProductName` 至今仍写着 Windows 10），例如 `Windows 11 25H2 (build 26200)`。
 - 副屏预览使用与 `Export-FittedWallpaper.ps1` 完全相同的居中裁切公式。这份公式在 C# 里只有一处实现，预览和导出共用，所以预览画面就是写入磁盘的 PNG。
 - 「应用」会：
@@ -92,7 +93,7 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
 
 `--screenshot <文件>` 启动后自动截图；`--demo-paths` 把界面上的用户目录显示成虚构路径（只影响显示，不改变写入目标），用于对外截图。`samples\sample-wallpaper-16x9.png` 是脚本生成的 3840 × 2160 示例图，不含个人素材。
 
-交付截图都用这张示例图 + `--demo-paths` 生成，不含本机用户名：[`docs/images/gui-sample.png`](docs/images/gui-sample.png)（主屏 100% 启动）、[`docs/images/gui-sample-200.png`](docs/images/gui-sample-200.png)（从 100% 主屏拖到 200% 副屏后）、[`docs/images/gui-sample-200-restored.png`](docs/images/gui-sample-200-restored.png)（200% 副屏最大化后还原）。
+交付截图都用这张示例图 + `--demo-paths` 生成，不含本机用户名：[`docs/images/gui-sample.png`](docs/images/gui-sample.png)（主屏 100% 启动）、[`docs/images/gui-sample-200.png`](docs/images/gui-sample-200.png)（从 100% 主屏拖到 200% 副屏后）、[`docs/images/gui-sample-200-restored.png`](docs/images/gui-sample-200-restored.png)（200% 副屏最大化后还原）、[`docs/images/gui-sample-100-back.png`](docs/images/gui-sample-100-back.png)（再拖回 100% 主屏后）。
 
 ### 第一轮范围
 

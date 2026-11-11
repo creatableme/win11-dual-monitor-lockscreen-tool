@@ -53,6 +53,8 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _windowGuard = new() { Interval = 180 };
     private bool _adjustingWindow;
     private bool _wasMaximized;
+    private bool _syncingPreview;
+    private long _guardNotBefore;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
     private static readonly Size DesignClientSize = new(1120, 760);
@@ -80,7 +82,14 @@ public sealed class MainForm : Form
         _windowGuard.Tick += (_, _) =>
         {
             _windowGuard.Stop();
-            ClampUnlessDragging();
+            if (IsWindowBusy())
+            {
+                ScheduleWindowGuard();
+                return;
+            }
+
+            ClampIfSettled();
+            SyncPreviewHeight();
         };
 
         DragEnter += OnDragEnter;
@@ -90,40 +99,62 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// 申请一次延迟校正。防抖：拖动过程中不执行，等动作停下来再说。
+    /// <paramref name="delayMs"/> 用于跨屏缩放：WinForms 的 DPI 缩放要好几帧才落完，
+    /// 在中间插进去改尺寸会被它的缩放二次覆盖（窗口曾因此缩到最小尺寸）。
     /// </summary>
-    private void ScheduleWindowGuard()
+    private void ScheduleWindowGuard(int delayMs = 0)
     {
         if (IsDisposed || !IsHandleCreated)
         {
             return;
         }
 
+        if (delayMs > 0)
+        {
+            _guardNotBefore = Environment.TickCount64 + delayMs;
+        }
+
         _windowGuard.Stop();
         _windowGuard.Start();
+    }
+
+    /// <summary>窗口是否正处于「用户还在拖」或「跨屏缩放还没落完」的状态。</summary>
+    private bool IsWindowBusy()
+    {
+        if ((Control.MouseButtons & MouseButtons.Left) != 0)
+        {
+            return true;
+        }
+
+        return Environment.TickCount64 < _guardNotBefore;
     }
 
     /// <summary>
     /// 校正一次普通窗口：按所在屏幕的工作区收尺寸（不超过 96% × 94%），
     /// 再把窗口整体挪回屏内，保证下沿和底部状态栏完整可见。
     /// 最大化/最小化交给系统；内容区的纵向滚动不受影响，这里只动窗口本身。
-    /// 用户正按着左键（拖标题栏或拉边框）时不动窗口，改成排队等松手。
     /// </summary>
-    private void ClampUnlessDragging()
+    private void ClampIfSettled()
     {
         if (IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal)
         {
             return;
         }
 
-        if ((Control.MouseButtons & MouseButtons.Left) != 0)
+        if (IsWindowBusy())
+        {
+            ScheduleWindowGuard();
+            return;
+        }
+
+        // 缩放过程中控件尺寸会出现一帧的中间值，这时算出来的目标尺寸是假的，等下一拍。
+        if (Width < MinimumSize.Width || Height < MinimumSize.Height)
         {
             ScheduleWindowGuard();
             return;
         }
 
         Rectangle workArea = (Screen.FromControl(this) ?? Screen.PrimaryScreen)!.WorkingArea;
-        int maxWidth = (int)(workArea.Width * 0.96);
-        int maxHeight = (int)(workArea.Height * 0.94);
 
         // 收尺寸会让滚动容器把焦点控件滚进视野，看起来像内容被顶走；这里记下原位置，布局后还回去。
         Point scroll = _scroll is null
@@ -133,7 +164,7 @@ public sealed class MainForm : Form
         _adjustingWindow = true;
         try
         {
-            Size target = new(Math.Min(Width, maxWidth), Math.Min(Height, maxHeight));
+            Size target = new(Math.Min(Width, (int)(workArea.Width * 0.96)), Math.Min(Height, (int)(workArea.Height * 0.94)));
             bool resized = target != Size;
             if (resized)
             {
@@ -166,20 +197,44 @@ public sealed class MainForm : Form
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
-        base.OnDpiChanged(e);
+        // 缩放前先静默：这段时间里不要再改预览高度，否则每次排版都会被缩放打断重来。
+        _guardNotBefore = Environment.TickCount64 + 400;
 
-        // 跨屏后 WinForms 会按新 DPI 放大窗口，尺寸可能超出目标屏幕工作区。
-        // 等本次缩放的尺寸真正落地后再校正；拖动中会被推后到松手。
-        BeginInvoke(new Action(ClampUnlessDragging));
-        ScheduleWindowGuard();
+        SuspendLayout();
+        SuspendTree(this);
+        bool autoScroll = _scroll?.AutoScroll ?? false;
+        if (_scroll is not null)
+        {
+            // 自动滚动容器在缩放期间会反复重算滚动范围，实测占了缩放耗时的大头。
+            _scroll.AutoScroll = false;
+        }
+
+        try
+        {
+            base.OnDpiChanged(e);
+        }
+        finally
+        {
+            if (_scroll is not null)
+            {
+                _scroll.AutoScroll = autoScroll;
+            }
+
+            ResumeTree(this);
+            ResumeLayout(false);
+        }
+
+        // 跨屏后 WinForms 会按新 DPI 放大窗口，且缩放要几帧才落完：
+        // 等它彻底结束再校正一次。
+        ScheduleWindowGuard(delayMs: 400);
     }
 
     protected override void OnResizeEnd(EventArgs e)
     {
         base.OnResizeEnd(e);
 
-        // 拖动或拉伸结束（WM_EXITSIZEMOVE）：此时窗口已停稳，立即复核一次。
-        BeginInvoke(new Action(ClampUnlessDragging));
+        // 拖动或拉伸结束（WM_EXITSIZEMOVE）：松手了，稍等一拍再复核。
+        ScheduleWindowGuard(delayMs: 120);
     }
 
     protected override void OnResize(EventArgs e)
@@ -208,7 +263,26 @@ public sealed class MainForm : Form
         _wasMaximized = false;
         if (restored || !FitsCurrentWorkArea())
         {
-            BeginInvoke(new Action(ClampUnlessDragging));
+            ScheduleWindowGuard();
+        }
+    }
+
+    /// <summary>缩放期间把整棵控件树的布局都挂起，避免每个子控件各自排一次版。</summary>
+    private static void SuspendTree(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            child.SuspendLayout();
+            SuspendTree(child);
+        }
+    }
+
+    private static void ResumeTree(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            ResumeTree(child);
+            child.ResumeLayout(false);
         }
     }
 
@@ -229,8 +303,8 @@ public sealed class MainForm : Form
         base.OnShown(e);
 
         // 首次显示时窗口已按当前 DPI 缩放，可能超出工作区：先直接校正，再补一次。
-        ClampUnlessDragging();
-        BeginInvoke(new Action(ClampUnlessDragging));
+        ClampIfSettled();
+        BeginInvoke(new Action(ClampIfSettled));
         RefreshDisplays();
         UpdateComponentStatus();
 
@@ -297,7 +371,6 @@ public sealed class MainForm : Form
 
         _scroll.Controls.Add(_content);
         _scroll.Resize += (_, _) => SyncPreviewHeight();
-        _content.SizeChanged += (_, _) => SyncPreviewHeight();
 
         Controls.Add(_scroll);
         Controls.Add(_statusBar);
@@ -321,11 +394,36 @@ public sealed class MainForm : Form
             return;
         }
 
+        // 改预览高度会让内容重新布局，布局又可能再次触发 Resize：
+        // 这里既防重入，也避免在拖动 / 跨屏缩放期间反复排版（实测这是卡顿的唯一大头）。
+        if (_syncingPreview)
+        {
+            return;
+        }
+
+        if (_adjustingWindow || IsWindowBusy())
+        {
+            return;
+        }
+
+        _syncingPreview = true;
+        try
+        {
+            SyncPreviewHeightCore();
+        }
+        finally
+        {
+            _syncingPreview = false;
+        }
+    }
+
+    private void SyncPreviewHeightCore()
+    {
         double scale = DeviceDpi / 96.0;
         int minPreview = (int)Math.Round(210 * scale);
         int maxPreview = (int)Math.Round(520 * scale);
 
-        int slack = _scroll.ClientSize.Height - _content.Height;
+        int slack = _scroll!.ClientSize.Height - _content!.Height;
         int target = Math.Clamp(_primaryPreview.Height + slack, minPreview, maxPreview);
 
         // 死区，避免"改高度→重排→再改高度"来回抖动。
@@ -334,6 +432,7 @@ public sealed class MainForm : Form
             _primaryPreview.Height = target;
             _secondaryPreview.Height = target;
         }
+
     }
 
     private Control BuildHeader()
