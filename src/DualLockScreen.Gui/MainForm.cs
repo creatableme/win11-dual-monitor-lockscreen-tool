@@ -88,8 +88,7 @@ public sealed class MainForm : Form
                 return;
             }
 
-            ClampIfSettled();
-            SyncPreviewHeight();
+            ApplySettledLayout();
         };
 
         DragEnter += OnDragEnter;
@@ -298,6 +297,17 @@ public sealed class MainForm : Form
             && Right <= workArea.Right && Bottom <= workArea.Bottom;
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams parameters = base.CreateParams;
+            // 整窗合成：缩放 / 最大化时不会把中间布局直接画到屏幕上（分块、错位）。
+            parameters.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+            return parameters;
+        }
+    }
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
@@ -370,7 +380,6 @@ public sealed class MainForm : Form
         _content.Controls.Add(BuildBottomRow(), 0, 2);
 
         _scroll.Controls.Add(_content);
-        _scroll.Resize += (_, _) => SyncPreviewHeight();
 
         Controls.Add(_scroll);
         Controls.Add(_statusBar);
@@ -382,6 +391,31 @@ public sealed class MainForm : Form
     /// 内容按自身高度排布：宽度跟随窗口（不低于最小宽度），高度取"内容高度"与"视口高度"的较大值。
     /// 窗口小于内容时由滚动容器出滚动条，控件不会被压扁、文字不会被裁掉。
     /// </summary>
+    /// <summary>
+    /// 停稳后一次性做完「窗口落位 + 预览高度同步」：整棵树挂起布局，改完再恢复，
+    /// 只产生一次排版，避免中间态被画到屏幕上。
+    /// </summary>
+    private void ApplySettledLayout()
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        SuspendLayout();
+        SuspendTree(this);
+        try
+        {
+            ClampIfSettled();
+            SyncPreviewHeightCore();
+        }
+        finally
+        {
+            ResumeTree(this);
+            ResumeLayout(true);
+        }
+    }
+
     /// <summary>
     /// 预览高度自适应：窗口富余时放大（填满），空间不足时回到基准高度，
     /// 这时由滚动容器出滚动条——内容不会被压缩或裁切。
