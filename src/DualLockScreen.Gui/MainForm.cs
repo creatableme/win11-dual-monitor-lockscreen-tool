@@ -1034,6 +1034,10 @@ public sealed class MainForm : Form
         UpdateOutputPath();
         UpdateActionState();
         SetStatus($"已载入 {Path.GetFileName(_imagePath)}，确认预览后点「应用到双屏」。");
+
+        // 选图后文件名、尺寸、输出路径都会变，底部卡片随之变高；
+        // 这里补一次停稳布局，让预览让出空间，避免把底部卡片挤出视口。
+        ApplySettledLayout();
     }
 
     private void ApplyToBothScreens()
