@@ -23,9 +23,12 @@ dotnet run --project src/DualLockScreen.Gui
 ~~~
 
 - Displays are read at physical pixel size (PerMonitorV2) and labelled with device name, resolution and aspect ratio.
+- The window lays content out at its natural height: extra space enlarges the previews, and a window too small (or a high-DPI monitor) gets scrollbars instead of squeezed controls or clipped buttons. Verified at 100%, 200%, maximized and a narrow window.
+- The header line reports the display count, extend mode and Windows version. The version is derived from the build number, because `ProductName` still says "Windows 10" on Windows 11 — e.g. `Windows 11 25H2 (build 26200)`.
 - The secondary preview uses the same centre-crop formula as `Export-FittedWallpaper.ps1`. That formula exists once in C# and is shared by the preview and the export, so what you see is the PNG that gets written.
 - Apply generates the cropped copy at the secondary resolution, writes the original path to Microzello's `%APPDATA%\LockScreenWallpaper\settings.json`, and the cropped path to VoidVolker's `%ProgramData%\VoidVolker\LockScreen\settings.json` (`wallpaperMode=one`, which only affects non-primary displays).
 - Cropped copies are content-addressed (`fitted-<display>-<w>x<h>-<source SHA-256 prefix>.png`), so applying a different image never overwrites the copy the current configuration still points at. Applying the same image reuses the same file.
+- Microzello's lock overlay reloads its settings on every lock (`AppSettings.Load()` in the SessionLock branch), so a new wallpaper takes effect at the next lock without restarting the tray app.
 - Both configs are parsed and both new payloads are built **before anything is written**, so a parse error never leaves a half-applied change. Microzello is written first (user profile, cheap to roll back), VoidVolker last (protected).
 - After writing, both actual configs are read back before any verdict. A failure restores whatever differs from the snapshot and removes the new crop only when nothing references it. A restore that fails, or a config that cannot be read, is named individually. Cancelling writes nothing.
 

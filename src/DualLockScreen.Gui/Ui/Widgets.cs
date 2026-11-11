@@ -3,56 +3,122 @@ using System.Drawing.Drawing2D;
 
 namespace DualLockScreen.Ui;
 
-/// <summary>白色圆角卡片，左上角带标题与右侧说明。</summary>
-internal class CardPanel : Panel
+/// <summary>
+/// 白色圆角卡片。标题与说明用真实 Label 排布（随 DPI 自动缩放、不会互相压住），
+/// 内容通过 <see cref="AddRow"/> 逐行加入，卡片高度由内容决定。
+/// </summary>
+internal class CardPanel : TableLayoutPanel
 {
-    private string _header = string.Empty;
-    private string _headerHint = string.Empty;
+    private readonly Label _titleLabel = new();
+    private readonly Label _hintLabel = new();
 
     public CardPanel()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        ColumnCount = 1;
+        RowCount = 2;
+        ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
         BackColor = UiTheme.Background;
-        Padding = new Padding(16, 42, 16, 10);
+        Padding = new Padding(18, 14, 18, 16);
+        Margin = new Padding(0);
+
+        _titleLabel.AutoSize = true;
+        _titleLabel.Font = UiTheme.CardHeader;
+        _titleLabel.ForeColor = UiTheme.Text;
+        _titleLabel.Margin = new Padding(0, 0, 0, 2);
+
+        _hintLabel.AutoSize = true;
+        _hintLabel.Font = UiTheme.Small;
+        _hintLabel.ForeColor = UiTheme.Muted;
+        _hintLabel.Margin = new Padding(0, 0, 0, 10);
+
+        var header = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = UiTheme.Surface,
+            Margin = new Padding(0),
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.Controls.Add(_titleLabel, 0, 0);
+        header.Controls.Add(_hintLabel, 0, 1);
+
+        Body = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = UiTheme.Surface,
+            Margin = new Padding(0),
+        };
+        Body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        Controls.Add(header, 0, 0);
+        Controls.Add(Body, 0, 1);
     }
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public TableLayoutPanel Body { get; }
 
     [DefaultValue("")]
     public string Header
     {
-        get => _header;
-        set { _header = value; Invalidate(); }
+        get => _titleLabel.Text;
+        set => _titleLabel.Text = value;
     }
 
     [DefaultValue("")]
     public string HeaderHint
     {
-        get => _headerHint;
-        set { _headerHint = value; Invalidate(); }
+        get => _hintLabel.Text;
+        set
+        {
+            _hintLabel.Text = value;
+            _hintLabel.Visible = !string.IsNullOrWhiteSpace(value);
+        }
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    /// <summary>往卡片内容区追加一行，行高由控件自身决定。</summary>
+    public void AddRow(Control control)
+    {
+        control.Dock = DockStyle.Top;
+        int row = Body.RowStyles.Count;
+        Body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Body.Controls.Add(control, 0, row);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
+        using var background = new SolidBrush(UiTheme.Background);
+        g.FillRectangle(background, ClientRectangle);
+
         var card = new Rectangle(0, 0, Width - 1, Height - 1);
-        using (GraphicsPath path = UiTheme.RoundedRect(card, 12))
-        {
-            using var fill = new SolidBrush(UiTheme.Surface);
-            g.FillPath(fill, path);
-            using var pen = new Pen(UiTheme.Border);
-            g.DrawPath(pen, path);
-        }
+        using GraphicsPath path = UiTheme.RoundedRect(card, 12);
+        using var fill = new SolidBrush(UiTheme.Surface);
+        g.FillPath(fill, path);
+    }
 
-        int left = Padding.Left;
-        int top = 8;
-        TextRenderer.DrawText(g, Header, UiTheme.CardHeader, new Point(left, top), UiTheme.Text, TextFormatFlags.NoPadding);
-
-        if (!string.IsNullOrEmpty(HeaderHint))
-        {
-            TextRenderer.DrawText(g, HeaderHint, UiTheme.Small,
-                new Point(left, top + 18), UiTheme.Muted, TextFormatFlags.NoPadding);
-        }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var card = new Rectangle(0, 0, Width - 1, Height - 1);
+        using GraphicsPath path = UiTheme.RoundedRect(card, 12);
+        using var pen = new Pen(UiTheme.Border);
+        e.Graphics.DrawPath(pen, path);
     }
 }
 

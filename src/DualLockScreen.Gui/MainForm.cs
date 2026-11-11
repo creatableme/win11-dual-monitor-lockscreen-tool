@@ -45,7 +45,9 @@ public sealed class MainForm : Form
 
     private readonly Label _statusLabel = new();
     private readonly Label _modeLabel = new();
-    private Panel? _headerPanel;
+    private Panel? _scroll;
+    private TableLayoutPanel? _content;
+    private Control? _statusBar;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
     private static readonly Size DesignClientSize = new(1120, 760);
@@ -138,38 +140,100 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        var root = new TableLayoutPanel
+        _statusBar = BuildStatusBar();
+
+        _scroll = new Panel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 4,
+            AutoScroll = true,
             BackColor = UiTheme.Background,
-            Padding = new Padding(20, 0, 20, 0),
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 48));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 52));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
 
-        root.Controls.Add(BuildHeader(), 0, 0);
-        root.Controls.Add(BuildMonitorRow(), 0, 1);
-        root.Controls.Add(BuildBottomRow(), 0, 2);
-        root.Controls.Add(BuildStatusBar(), 0, 3);
+        _content = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 3,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0),
+            Padding = new Padding(20, 6, 20, 10),
+        };
+        _content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        Controls.Add(root);
+        _content.Controls.Add(BuildHeader(), 0, 0);
+        _content.Controls.Add(BuildMonitorRow(), 0, 1);
+        _content.Controls.Add(BuildBottomRow(), 0, 2);
+
+        _scroll.Controls.Add(_content);
+        _scroll.Resize += (_, _) => SyncPreviewHeight();
+        _content.SizeChanged += (_, _) => SyncPreviewHeight();
+
+        Controls.Add(_scroll);
+        Controls.Add(_statusBar);
+
+        SyncPreviewHeight();
+    }
+
+    /// <summary>
+    /// 内容按自身高度排布：宽度跟随窗口（不低于最小宽度），高度取"内容高度"与"视口高度"的较大值。
+    /// 窗口小于内容时由滚动容器出滚动条，控件不会被压扁、文字不会被裁掉。
+    /// </summary>
+    /// <summary>
+    /// 预览高度自适应：窗口富余时放大（填满），空间不足时回到基准高度，
+    /// 这时由滚动容器出滚动条——内容不会被压缩或裁切。
+    /// 内容高度交给 TableLayoutPanel(Dock=Top + AutoSize) 自己算，避免手工测量的偏差。
+    /// </summary>
+    private void SyncPreviewHeight()
+    {
+        if (_scroll is null || _content is null || _content.IsDisposed)
+        {
+            return;
+        }
+
+        double scale = DeviceDpi / 96.0;
+        int minPreview = (int)Math.Round(210 * scale);
+        int maxPreview = (int)Math.Round(520 * scale);
+
+        int slack = _scroll.ClientSize.Height - _content.Height;
+        int target = Math.Clamp(_primaryPreview.Height + slack, minPreview, maxPreview);
+
+        // 死区，避免"改高度→重排→再改高度"来回抖动。
+        if (Math.Abs(target - _primaryPreview.Height) >= 4)
+        {
+            _primaryPreview.Height = target;
+            _secondaryPreview.Height = target;
+        }
     }
 
     private Control BuildHeader()
     {
-        var panel = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.Background, Margin = new Padding(0) };
-        _headerPanel = panel;
+        var head = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 3,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0, 0, 0, 8),
+        };
+        head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        head.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        head.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        head.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
         var title = new Label
         {
             Text = "双屏锁屏壁纸",
             Font = UiTheme.Title,
             ForeColor = UiTheme.Text,
             AutoSize = true,
-            Location = new Point(2, 4),
+            Margin = new Padding(2, 0, 0, 2),
         };
         var subtitle = new Label
         {
@@ -177,50 +241,41 @@ public sealed class MainForm : Form
             Font = UiTheme.Small,
             ForeColor = UiTheme.Muted,
             AutoSize = true,
-            Location = new Point(4, 36),
+            Margin = new Padding(4, 0, 0, 0),
         };
+
         _displaySummary.AutoSize = true;
         _displaySummary.Font = UiTheme.Small;
-        _displaySummary.ForeColor = UiTheme.Muted;
+        _displaySummary.ForeColor = UiTheme.Idle;
         _displaySummary.Text = "检测显示器…";
+        _displaySummary.Margin = new Padding(4, 2, 0, 0);
 
-        panel.Controls.Add(title);
-        panel.Controls.Add(subtitle);
-        panel.Controls.Add(_displaySummary);
-        panel.Resize += (_, _) => PositionDisplaySummary();
-        return panel;
-    }
-
-    /// <summary>右上角摘要按文字实际宽度贴右边，避免长文本被裁掉。</summary>
-    private void PositionDisplaySummary()
-    {
-        if (_headerPanel is null)
-        {
-            return;
-        }
-
-        _displaySummary.Location = new Point(
-            Math.Max(4, _headerPanel.ClientSize.Width - _displaySummary.Width - 2),
-            18);
+        head.Controls.Add(title, 0, 0);
+        head.Controls.Add(subtitle, 0, 1);
+        head.Controls.Add(_displaySummary, 0, 2);
+        return head;
     }
 
     private Control BuildMonitorRow()
     {
         var row = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = UiTheme.Background,
-            Margin = new Padding(0),
+            Margin = new Padding(0, 0, 0, 8),
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         CardPanel primaryCard = BuildMonitorCard(isPrimary: true);
-        primaryCard.Margin = new Padding(0, 0, 8, 10);
+        primaryCard.Margin = new Padding(0, 0, 6, 0);
         CardPanel secondaryCard = BuildMonitorCard(isPrimary: false);
-        secondaryCard.Margin = new Padding(8, 0, 0, 10);
+        secondaryCard.Margin = new Padding(6, 0, 0, 0);
 
         row.Controls.Add(primaryCard, 0, 0);
         row.Controls.Add(secondaryCard, 1, 0);
@@ -231,7 +286,7 @@ public sealed class MainForm : Form
     {
         var card = new CardPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             Header = isPrimary ? "主屏" : "副屏",
             HeaderHint = isPrimary
                 ? "Windows 原生锁屏 · 需手动设置"
@@ -239,33 +294,20 @@ public sealed class MainForm : Form
         };
 
         ScreenPreview preview = isPrimary ? _primaryPreview : _secondaryPreview;
-        preview.Dock = DockStyle.Fill;
-        preview.Margin = new Padding(0, 0, 0, 6);
+        preview.Height = 210;
+        preview.Margin = new Padding(0, 0, 0, 8);
         preview.Badge = isPrimary ? "原图 · 居中填充" : "裁切副本 · 铺满";
         preview.EmptyText = isPrimary ? "未选择壁纸" : "未检测到副屏";
 
         Label info = isPrimary ? _primaryInfo : _secondaryInfo;
         info.AutoSize = true;
-        info.MaximumSize = new Size(360, 0);
         info.Font = UiTheme.Small;
         info.ForeColor = UiTheme.Muted;
         info.Margin = new Padding(2, 0, 0, 0);
         info.Text = "检测中…";
 
-        var table = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-        };
-        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.Controls.Add(preview, 0, 0);
-        table.Controls.Add(info, 0, 1);
-
-        card.Controls.Add(table);
+        card.AddRow(preview);
+        card.AddRow(info);
         return card;
     }
 
@@ -273,19 +315,22 @@ public sealed class MainForm : Form
     {
         var row = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = UiTheme.Background,
             Margin = new Padding(0),
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         CardPanel wallpaperCard = BuildWallpaperCard();
-        wallpaperCard.Margin = new Padding(0, 0, 8, 0);
+        wallpaperCard.Margin = new Padding(0, 0, 6, 0);
         CardPanel componentCard = BuildComponentCard();
-        componentCard.Margin = new Padding(8, 0, 0, 0);
+        componentCard.Margin = new Padding(6, 0, 0, 0);
 
         row.Controls.Add(wallpaperCard, 0, 0);
         row.Controls.Add(componentCard, 1, 0);
@@ -296,48 +341,42 @@ public sealed class MainForm : Form
     {
         var card = new CardPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             Header = "壁纸与输出",
             HeaderHint = "一张原图同时供两个阶段使用，副屏另存一份裁切副本",
         };
 
-        var table = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 5,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-        };
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
         var pickRow = new TableLayoutPanel
         {
             ColumnCount = 2,
+            RowCount = 1,
+            Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
             BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 0, 0, 2),
+            Margin = new Padding(0, 0, 0, 4),
         };
-        pickRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+        pickRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         pickRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pickRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var pickButton = new RoundedButton { Text = "选择图片…", Filled = false, Width = 96, Height = 32, Margin = new Padding(0, 0, 8, 0) };
+        var pickButton = new RoundedButton
+        {
+            Text = "选择图片…",
+            Filled = false,
+            Width = 96,
+            Height = 32,
+            Margin = new Padding(0, 0, 10, 0),
+        };
         pickButton.Click += (_, _) => PickImage();
 
-        _imageName.AutoSize = false;
+        _imageName.AutoSize = true;
         _imageName.Dock = DockStyle.Fill;
-        _imageName.AutoEllipsis = true;
         _imageName.TextAlign = ContentAlignment.MiddleLeft;
         _imageName.Font = UiTheme.BodyStrong;
         _imageName.ForeColor = UiTheme.Text;
         _imageName.Text = "未选择图片";
-        _imageName.Margin = new Padding(0, 0, 0, 0);
+        _imageName.Margin = new Padding(0);
 
         pickRow.Controls.Add(pickButton, 0, 0);
         pickRow.Controls.Add(_imageName, 1, 0);
@@ -346,14 +385,13 @@ public sealed class MainForm : Form
         _imageMeta.Font = UiTheme.Small;
         _imageMeta.ForeColor = UiTheme.Muted;
         _imageMeta.Text = "支持 PNG / JPG / BMP / GIF / TIFF，建议使用 16:9 原图";
-        _imageMeta.Margin = new Padding(0, 2, 0, 0);
+        _imageMeta.Margin = new Padding(0, 0, 0, 2);
 
         _outputPath.AutoSize = true;
-        _outputPath.MaximumSize = new Size(330, 0);
         _outputPath.Font = UiTheme.Small;
         _outputPath.ForeColor = UiTheme.Muted;
         _outputPath.Text = "副屏裁切输出：—";
-        _outputPath.Margin = new Padding(0, 6, 0, 0);
+        _outputPath.Margin = new Padding(0, 0, 0, 8);
 
         var actions = new FlowLayoutPanel
         {
@@ -362,7 +400,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
             BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 2, 0, 0),
+            Margin = new Padding(0),
             WrapContents = false,
         };
 
@@ -393,22 +431,20 @@ public sealed class MainForm : Form
         actions.Controls.Add(_lockButton);
         actions.Controls.Add(refreshButton);
 
-        table.Controls.Add(pickRow, 0, 0);
-        table.Controls.Add(_imageMeta, 0, 1);
-        table.Controls.Add(_outputPath, 0, 2);
         var hint = new Label
         {
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.BottomLeft,
+            AutoSize = true,
             Font = UiTheme.Small,
             ForeColor = UiTheme.Idle,
             Text = "裁切算法与 Export-FittedWallpaper.ps1 一致：等比放大到刚好覆盖副屏，再居中裁掉溢出部分。",
-            Margin = new Padding(0, 6, 0, 6),
+            Margin = new Padding(0, 0, 0, 8),
         };
-        table.Controls.Add(hint, 0, 3);
-        table.Controls.Add(actions, 0, 4);
 
-        card.Controls.Add(table);
+        card.AddRow(pickRow);
+        card.AddRow(_imageMeta);
+        card.AddRow(_outputPath);
+        card.AddRow(hint);
+        card.AddRow(actions);
         return card;
     }
 
@@ -416,41 +452,27 @@ public sealed class MainForm : Form
     {
         var card = new CardPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             Header = "组件状态",
             HeaderHint = "只读检测，本工具不会启动或修改这两个上游程序",
         };
 
-        var table = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 5,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-        };
-        // 上下各留一个百分比空行，让三组状态在卡片里垂直居中，避免底部出现大片空白。
-        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        table.Controls.Add(BuildComponentRow(_microDot, MicrozelloConfig.ComponentName, _microBadge, _microDetail,
-            "刚锁屏的时钟画面：该程序用原图自己居中裁切并铺满副屏。"), 0, 1);
-        table.Controls.Add(BuildComponentRow(_voidDot, VoidVolkerConfig.ComponentName, _voidBadge, _voidDetail,
-            "呼出密码框后的画面：该程序用裁切成副屏比例的副本，避免等比缩放黑边。"), 0, 2);
+        card.AddRow(BuildComponentRow(_microDot, MicrozelloConfig.ComponentName, _microBadge, _microDetail,
+            "刚锁屏的时钟画面：该程序用原图自己居中裁切并铺满副屏。"));
+        card.AddRow(BuildComponentRow(_voidDot, VoidVolkerConfig.ComponentName, _voidBadge, _voidDetail,
+            "呼出密码框后的画面：该程序用裁切成副屏比例的副本，避免等比缩放黑边。"));
 
         var primaryBlock = new TableLayoutPanel
         {
             ColumnCount = 1,
             RowCount = 2,
+            Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
             BackColor = UiTheme.Surface,
             Margin = new Padding(0, 2, 0, 0),
         };
+        primaryBlock.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         primaryBlock.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         primaryBlock.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -468,7 +490,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
             BackColor = UiTheme.Surface,
-            Margin = new Padding(20, 4, 0, 0),
+            Margin = new Padding(20, 6, 0, 0),
             WrapContents = false,
         };
 
@@ -480,7 +502,7 @@ public sealed class MainForm : Form
         _primaryProbeButton.Click += OnPrimaryProbeClicked;
 
         _primarySettingsButton.Text = "打开 Windows 锁屏设置";
-        _primarySettingsButton.Width = 156;
+        _primarySettingsButton.Width = 168;
         _primarySettingsButton.Height = 30;
         _primarySettingsButton.Filled = false;
         _primarySettingsButton.Margin = new Padding(0, 0, 8, 0);
@@ -501,9 +523,8 @@ public sealed class MainForm : Form
 
         primaryBlock.Controls.Add(primaryRow, 0, 0);
         primaryBlock.Controls.Add(primaryActions, 0, 1);
-        table.Controls.Add(primaryBlock, 0, 3);
+        card.AddRow(primaryBlock);
 
-        card.Controls.Add(table);
         return card;
     }
 
@@ -513,11 +534,11 @@ public sealed class MainForm : Form
         {
             ColumnCount = 3,
             RowCount = 2,
+            Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
             BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 0, 0, 2),
+            Margin = new Padding(0, 0, 0, 8),
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 22));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -525,7 +546,7 @@ public sealed class MainForm : Form
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        dot.Margin = new Padding(0, 3, 0, 0);
+        dot.Margin = new Padding(0, 5, 0, 0);
         dot.Anchor = AnchorStyles.Left | AnchorStyles.Top;
 
         var name = new Label
@@ -540,16 +561,13 @@ public sealed class MainForm : Form
         badge.AutoSize = true;
         badge.Font = UiTheme.Small;
         badge.ForeColor = UiTheme.Idle;
-        badge.Margin = new Padding(6, 2, 0, 0);
+        badge.Margin = new Padding(6, 3, 0, 0);
 
-        detail.AutoSize = false;
-        detail.Dock = DockStyle.Fill;
-        detail.Height = 15;
-        detail.AutoEllipsis = true;
+        detail.AutoSize = true;
         detail.Font = UiTheme.Small;
         detail.ForeColor = UiTheme.Muted;
         detail.Text = "检测中…";
-        detail.Margin = new Padding(0, 1, 0, 0);
+        detail.Margin = new Padding(0, 2, 0, 0);
 
         var tip = new ToolTip();
         tip.SetToolTip(name, tooltip);
@@ -565,7 +583,13 @@ public sealed class MainForm : Form
 
     private Control BuildStatusBar()
     {
-        var bar = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.Background, Margin = new Padding(0) };
+        var bar = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            BackColor = UiTheme.Background,
+            Padding = new Padding(20, 0, 20, 0),
+        };
         bar.Paint += (_, e) =>
         {
             using var pen = new Pen(UiTheme.Border);
@@ -583,7 +607,7 @@ public sealed class MainForm : Form
 
         _modeLabel.AutoSize = false;
         _modeLabel.Dock = DockStyle.Right;
-        _modeLabel.Width = 200;
+        _modeLabel.Width = 220;
         _modeLabel.TextAlign = ContentAlignment.MiddleRight;
         _modeLabel.Font = UiTheme.Small;
         _modeLabel.ForeColor = UiTheme.Idle;
@@ -624,7 +648,6 @@ public sealed class MainForm : Form
         _displaySummary.Text = _displays.Count == 0
             ? "未检测到显示器"
             : $"{_displays.Count} 台显示器 · {(_displays.Count > 1 ? "扩展模式" : "单屏模式")} · {ComponentInspector.DescribeWindows()}";
-        PositionDisplaySummary();
 
         RegenerateFitted();
         UpdatePreviewContent();

@@ -30,11 +30,14 @@ dotnet run --project src/DualLockScreen.Gui
 ### 界面做了什么
 
 - 按物理像素读取主屏与副屏（PerMonitorV2），显示各自的设备名、分辨率和比例，例如 16∶10 的 2560 × 1600。
+- 界面按内容高度排布：窗口富余时自动放大预览填满空间；窗口偏小或高 DPI 放不下时出现滚动条，不会压缩控件、也不会裁掉按钮。主屏 100%、副屏 200% 缩放、最大化与窄窗口都已实测。
+- 顶部信息行显示"显示器数量 · 扩展模式 · Windows 版本"。版本按 build 号判定（Windows 11 的注册表 `ProductName` 至今仍写着 Windows 10），例如 `Windows 11 25H2 (build 26200)`。
 - 副屏预览使用与 `Export-FittedWallpaper.ps1` 完全相同的居中裁切公式。这份公式在 C# 里只有一处实现，预览和导出共用，所以预览画面就是写入磁盘的 PNG。
 - 「应用」会：
   1. 以副屏分辨率生成裁切副本，输出到 `%LOCALAPPDATA%\DualLockScreen\fitted\`，文件名带原图指纹（`fitted-<设备>-<宽>x<高>-<原图 SHA-256 前 8 位>.png`）。换图一定落到新文件，上一张仍被配置引用的裁切图不会被覆盖；同一张图重复应用则复用同一文件。
   2. 把原图路径写入 Microzello 的 `%APPDATA%\LockScreenWallpaper\settings.json`（`DefaultImagePath` 与 `PerMonitorImages[设备名]`，该程序自己裁切）；
   3. 把裁切副本路径写入 VoidVolker 的 `%ProgramData%\VoidVolker\LockScreen\settings.json`（`wallpaper` 加 `wallpaperMode=one`，该模式只作用于非主屏）。
+- Microzello 的锁屏覆层在每次锁定时会重新读取配置（SessionLock 分支调用 `AppSettings.Load()`），换图后下次锁屏即生效，无需重启托盘程序。
 - 两份配置在**任何写入之前**就完成解析与新内容生成，解析失败不会留下半套改动。写入顺序是先 Microzello（用户目录、可回滚），再 VoidVolker（受保护）。
 - 写完后一律读回两份实际配置再下结论；失败时按实际内容回滚，并清理本次新生成、又没有任何配置引用的裁切图。**恢复失败会点名具体文件**；配置读不到、状态无法确认时单独列成"需要人工检查"。
 - 在确认框点取消不写任何文件。
@@ -86,6 +89,8 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
 16. **超时未确认结束**：不删除可能被引用的裁切图、标注 VoidVolker 状态待确认；模拟子进程稍后完成写入后，配置指向的图片必须仍然存在。
 
 `--screenshot <文件>` 启动后自动截图；`--demo-paths` 把界面上的用户目录显示成虚构路径（只影响显示，不改变写入目标），用于对外截图。`samples\sample-wallpaper-16x9.png` 是脚本生成的 3840 × 2160 示例图，不含个人素材。
+
+交付截图都用这张示例图 + `--demo-paths` 生成，不含本机用户名：[`docs/images/gui-sample.png`](docs/images/gui-sample.png)（主屏 100%）、[`docs/images/gui-sample-200.png`](docs/images/gui-sample-200.png)（副屏 200%）。
 
 ### 第一轮范围
 

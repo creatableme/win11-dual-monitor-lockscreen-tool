@@ -117,22 +117,45 @@ public static class ComponentInspector
             tone);
     }
 
-    /// <summary>读取系统版本，用于界面注明验证范围。</summary>
+    /// <summary>
+    /// 读取系统版本，用于界面注明验证范围。
+    /// Windows 11 的注册表 ProductName 仍是 "Windows 10 ..."（历史遗留），
+    /// 所以主版本按 build 号判断（22000 起为 Windows 11），版本号优先用 DisplayVersion。
+    /// </summary>
     public static string DescribeWindows()
     {
         try
         {
             using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-            string? product = key?.GetValue("ProductName") as string;
             string? displayVersion = key?.GetValue("DisplayVersion") as string;
-            string? build = key?.GetValue("CurrentBuildNumber") as string;
-            return $"{product ?? "Windows"} {displayVersion} (build {build})".Trim();
+            string? buildText = key?.GetValue("CurrentBuildNumber") as string;
+
+            if (!int.TryParse(buildText, out int build) || build <= 0)
+            {
+                return Environment.OSVersion.VersionString;
+            }
+
+            string product = build >= 22000 ? "Windows 11" : "Windows 10";
+            string release = string.IsNullOrWhiteSpace(displayVersion) ? ReleaseFromBuild(build) : displayVersion!;
+            string suffix = string.IsNullOrWhiteSpace(release) ? $"build {build}" : $"{release} (build {build})";
+            return $"{product} {suffix}";
         }
         catch
         {
             return Environment.OSVersion.VersionString;
         }
     }
+
+    /// <summary>DisplayVersion 缺失时按 build 号回退到对应版本名。</summary>
+    private static string ReleaseFromBuild(int build) => build switch
+    {
+        >= 26200 => "25H2",
+        >= 26100 => "24H2",
+        >= 22631 => "23H2",
+        >= 22621 => "22H2",
+        >= 22000 => "21H2",
+        _ => string.Empty,
+    };
 
     public static string DescribeProcess(string name)
     {

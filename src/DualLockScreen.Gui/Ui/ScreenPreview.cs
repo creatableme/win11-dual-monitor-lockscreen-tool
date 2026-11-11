@@ -18,6 +18,9 @@ internal sealed class ScreenPreview : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = UiTheme.Surface;
+        // 自绘文字用控件自身的 Font：它会随窗口一起被 DPI 缩放，
+        // 直接拿静态 Font 画在高 DPI 上会显得过小。
+        Font = UiTheme.Small;
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -95,7 +98,7 @@ internal sealed class ScreenPreview : Control
         {
             using var emptyBrush = new SolidBrush(Color.FromArgb(243, 244, 246));
             g.FillRectangle(emptyBrush, screen);
-            TextRenderer.DrawText(g, EmptyText, UiTheme.Body, screen, UiTheme.Muted,
+            TextRenderer.DrawText(g, EmptyText, Font, screen, UiTheme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
         }
         else if (_fitted is not null)
@@ -128,7 +131,7 @@ internal sealed class ScreenPreview : Control
             return;
         }
 
-        Size textSize = TextRenderer.MeasureText(Badge, UiTheme.Small);
+        Size textSize = TextRenderer.MeasureText(Badge, Font);
         int padding = 8;
         var badge = new Rectangle(
             screen.X + 10,
@@ -139,7 +142,7 @@ internal sealed class ScreenPreview : Control
         using GraphicsPath path = UiTheme.RoundedRect(badge, 5);
         using var brush = new SolidBrush(Color.FromArgb(170, 15, 23, 42));
         g.FillPath(brush, path);
-        TextRenderer.DrawText(g, Badge, UiTheme.Small,
+        TextRenderer.DrawText(g, Badge, Font,
             new Rectangle(badge.X, badge.Y + padding / 2, badge.Width, textSize.Height),
             Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }

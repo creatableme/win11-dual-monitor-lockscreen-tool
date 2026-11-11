@@ -275,7 +275,7 @@ public sealed class ApplyService
 
             if (ProcessIsRunning("LockScreenWallpaper"))
             {
-                warnings.Add("Microzello 正在运行，替换壁纸后需重启托盘程序才会生效（本轮未自动重启）。");
+                warnings.Add("Microzello 会在下次锁屏时重新读取配置，无需重启托盘程序。");
             }
             if (ProcessIsRunning("LogonService"))
             {
