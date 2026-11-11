@@ -7,7 +7,7 @@ internal sealed class ConfirmDialog : Form
 {
     public ConfirmDialog(ApplyPlan plan, bool temporaryConfig, PathDisplay paths)
     {
-        Text = "确认应用到双屏";
+        Text = temporaryConfig ? "确认验证临时副屏配置" : "确认应用到双屏";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
@@ -34,7 +34,7 @@ internal sealed class ConfirmDialog : Form
 
         var title = new Label
         {
-            Text = "即将应用以下设置",
+            Text = temporaryConfig ? "即将写入临时副屏配置" : "即将应用以下设置",
             Font = UiTheme.CardHeader,
             ForeColor = UiTheme.Text,
             AutoSize = true,
@@ -55,7 +55,9 @@ internal sealed class ConfirmDialog : Form
 
         AddRow(rows, "原图", paths.Format(plan.SourceImagePath));
         AddRow(rows, "原图尺寸", $"{plan.SourceWidth} × {plan.SourceHeight} · {AspectText.Format(plan.SourceWidth, plan.SourceHeight)}");
-        AddRow(rows, "主屏", "Windows 锁屏图 ← 同一张原图（自动设置）");
+        AddRow(rows, "主屏", temporaryConfig
+            ? "跳过（临时配置模式，不改真实主屏）"
+            : "Windows 锁屏图 ← 同一张原图（自动设置）");
         AddRow(rows, "副屏", $"{plan.Secondary.Title} · {plan.Secondary.Summary} · {plan.Secondary.ConfigKey}");
         AddRow(rows, "副屏裁切图", paths.Format(plan.FittedPath));
         AddRow(rows, "Microzello", paths.Format(plan.MicrozelloConfigPath));
@@ -81,10 +83,11 @@ internal sealed class ConfirmDialog : Form
             Text =
                 "· 写入前会读取并保存两份配置原文；任一步失败自动回滚，原配置保持可用。" + Environment.NewLine +
                 "· 取消本对话框不会写入任何文件。" + Environment.NewLine +
-                "· 主屏锁屏图会通过 Windows LockScreen 接口自动设置为同一张原图；若主屏设置失败，副屏配置保持已应用。" + Environment.NewLine +
+                (temporaryConfig
+                    ? "· 临时测试配置：只写临时目录里的两份副屏配置，不会修改真实主屏锁屏图。" + Environment.NewLine
+                    : "· 主屏锁屏图会通过 Windows LockScreen 接口自动设置为同一张原图；只有读回路径一致才算成功，主屏失败或无法确认时副屏配置保持已应用。" + Environment.NewLine) +
                 "· Microzello 使用原图（由它自己裁切），VoidVolker 使用裁切副本（避免等比缩放黑边）。" + Environment.NewLine +
-                "· VoidVolker 配置在 ProgramData 下，写入时可能弹出管理员授权；拒绝授权则整体取消，原配置与原壁纸不变。" +
-                (temporaryConfig ? Environment.NewLine + "· 当前为临时测试配置目录，不会影响系统真实配置。" : string.Empty),
+                "· VoidVolker 配置在 ProgramData 下，写入时可能弹出管理员授权；拒绝授权则整体取消，原配置与原壁纸不变。",
         };
         notePanel.Controls.Add(note);
         root.Controls.Add(notePanel, 0, 2);
@@ -97,7 +100,7 @@ internal sealed class ConfirmDialog : Form
             AutoSize = true,
             Margin = new Padding(0),
         };
-        var confirm = new RoundedButton { Text = "确认应用", Width = 112, Filled = true, DialogResult = DialogResult.OK };
+        var confirm = new RoundedButton { Text = temporaryConfig ? "开始验证" : "确认应用", Width = 112, Filled = true, DialogResult = DialogResult.OK };
         var cancel = new RoundedButton { Text = "取消", Width = 88, Filled = false, DialogResult = DialogResult.Cancel };
         buttons.Controls.Add(confirm);
         buttons.Controls.Add(cancel);

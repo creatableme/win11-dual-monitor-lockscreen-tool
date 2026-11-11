@@ -53,6 +53,7 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _windowGuard = new() { Interval = 180 };
     private bool _adjustingWindow;
     private bool _wasMaximized;
+    private bool _applying;
     private long _guardNotBefore;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
@@ -918,7 +919,9 @@ public sealed class MainForm : Form
         _voidDetail.Text = DescribeComponent(voidVolker);
         _toolTip.SetToolTip(_voidDetail, voidVolker.Stage + "\n" + _paths.Format(voidVolker.ConfigPath) + "\n" + voidVolker.Note);
 
-        _modeLabel.Text = $"{_context.ModeLabel} · 主屏自动换图";
+        _modeLabel.Text = _context.IsTemporary
+            ? $"{_context.ModeLabel} · 主屏不改动"
+            : $"{_context.ModeLabel} · 主屏自动换图";
         _toolTip.SetToolTip(_modeLabel,
             "Microzello 配置：" + _paths.Format(_context.MicrozelloConfigPath)
             + "\nVoidVolker 配置：" + _paths.Format(_context.VoidVolkerConfigPath));
@@ -963,7 +966,7 @@ public sealed class MainForm : Form
 
     private void UpdateActionState()
     {
-        bool canApply = _sourceImage is not null && _secondary is not null && _secondaryCandidates.Count <= 1;
+        bool canApply = !_applying && _sourceImage is not null && _secondary is not null && _secondaryCandidates.Count <= 1;
         _applyButton.Enabled = canApply;
     }
 
@@ -1040,8 +1043,13 @@ public sealed class MainForm : Form
         ApplySettledLayout();
     }
 
-    private void ApplyToBothScreens()
+    private async void ApplyToBothScreens()
     {
+        if (_applying)
+        {
+            return;
+        }
+
         if (_sourceImage is null || _imagePath is null)
         {
             SetStatus("请先选择一张原图。", StatusTone.Warning);
@@ -1074,134 +1082,207 @@ public sealed class MainForm : Form
             }
         }
 
-        ApplyOutcome outcome;
-        UseWaitCursor = true;
+        _applying = true;
+        _applyButton.Enabled = false;
+        _lockButton.Enabled = false;
+
         try
         {
-            outcome = _applyService.Apply(plan, _ => true);
-        }
-        finally
-        {
-            UseWaitCursor = false;
-        }
-
-        UpdateComponentStatus();
-        UpdateOutputPath();
-
-        PrimarySetResult? primary = null;
-        if (outcome.Success)
-        {
-            // 副屏已写入成功，再把主屏锁屏图设成同一张原图。
-            // 主屏失败不回滚副屏：这两套配置由不同组件使用，分别报告结果。
+            ApplyOutcome outcome;
             UseWaitCursor = true;
             try
             {
-                primary = PrimaryLockScreen.SetImage(plan.SourceImagePath);
+                outcome = _applyService.Apply(plan, _ => true);
             }
             finally
             {
                 UseWaitCursor = false;
             }
+
+            UpdateComponentStatus();
+            UpdateOutputPath();
+
+            bool temporary = _context.IsTemporary;
+            PrimarySetResult? primary = null;
+            if (outcome.Success && !temporary)
+            {
+                // 副屏已写入成功，再异步设置主屏；等待期间窗口保持响应，按钮已禁用。
+                UseWaitCursor = true;
+                try
+                {
+                    primary = await PrimaryLockScreen.SetImageAsync(plan.SourceImagePath);
+                }
+                finally
+                {
+                    if (!IsDisposed)
+                    {
+                        UseWaitCursor = false;
+                    }
+                }
+
+                if (IsDisposed)
+                {
+                    return;
+                }
+            }
+
+            if (outcome.Cancelled)
+            {
+                bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
+                SetStatus(outcome.Summary, needsAttention ? StatusTone.Warning : StatusTone.Idle);
+
+                string body = outcome.Summary;
+                if (outcome.NotRestored.Count > 0)
+                {
+                    body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+                }
+                if (outcome.NeedsManualCheck.Count > 0)
+                {
+                    body += "\n\n以下配置状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
+                }
+
+                MessageBox.Show(this, body, needsAttention ? "已取消，但有未恢复的配置" : "已取消",
+                    MessageBoxButtons.OK, needsAttention ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                return;
+            }
+
+            if (outcome.Success)
+            {
+                string summary;
+                StatusTone tone = StatusTone.Ok;
+                string? primaryWarning = null;
+                string dialogTitle = "应用成功，但有提醒";
+                MessageBoxIcon dialogIcon = MessageBoxIcon.Information;
+
+                if (temporary)
+                {
+                    // 临时配置只验证副屏，绝不碰真实主屏锁屏图。
+                    summary = "临时配置验证完成（未修改真实主屏锁屏图）：" + outcome.Summary;
+                    _primaryApiBadge.Text = "临时跳过";
+                    _primaryApiBadge.ForeColor = UiTheme.Idle;
+                    dialogTitle = "临时配置验证完成，但有提醒";
+                }
+                else if (primary is { State: PrimarySetState.Success })
+                {
+                    summary = outcome.Summary + " 主屏锁屏图已同步。";
+                    _primaryApiBadge.Text = "已同步";
+                    _primaryApiBadge.ForeColor = UiTheme.Success;
+                }
+                else if (primary is { State: PrimarySetState.Unconfirmed })
+                {
+                    summary = "副屏已应用，主屏状态待确认。";
+                    tone = StatusTone.Warning;
+                    _primaryApiBadge.Text = "待确认";
+                    _primaryApiBadge.ForeColor = UiTheme.Warning;
+                    primaryWarning = primary.Message + "\n" + primary.Detail
+                        + "\n\n副屏配置已经生效；请按 Win+L 肉眼确认主屏，"
+                        + "或再点一次「应用到双屏」重试。";
+                    dialogTitle = "副屏已应用，主屏待确认";
+                    dialogIcon = MessageBoxIcon.Warning;
+                }
+                else
+                {
+                    summary = "副屏已应用，但主屏锁屏图设置失败。";
+                    tone = StatusTone.Warning;
+                    _primaryApiBadge.Text = "设置失败";
+                    _primaryApiBadge.ForeColor = UiTheme.Warning;
+                    primaryWarning = (primary?.Message ?? "主屏接口没有返回结果")
+                        + "\n" + (primary?.Detail ?? string.Empty)
+                        + "\n\n副屏配置已经生效；可以再点一次「应用到双屏」重试主屏，"
+                        + "或在「设置 → 个性化 → 锁屏界面」手动选择同一张原图。";
+                    dialogTitle = "副屏已应用，主屏未完成";
+                    dialogIcon = MessageBoxIcon.Warning;
+                }
+
+                SetStatus(summary, tone);
+
+                var messages = new List<string>();
+                if (primaryWarning is not null)
+                {
+                    messages.Add(primaryWarning);
+                }
+                messages.AddRange(outcome.Warnings);
+                if (messages.Count > 0)
+                {
+                    MessageBox.Show(this, string.Join("\n\n", messages), dialogTitle,
+                        MessageBoxButtons.OK, dialogIcon);
+                }
+            }
+            else
+            {
+                SetStatus(outcome.Summary, StatusTone.Warning);
+                string body = outcome.Summary;
+                if (outcome.NotRestored.Count > 0)
+                {
+                    body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+                }
+                if (outcome.NeedsManualCheck.Count > 0)
+                {
+                    body += "\n\n以下配置读不到或状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
+                }
+                if (outcome.Steps.Count > 0)
+                {
+                    body += "\n\n" + string.Join("\n", outcome.Steps);
+                }
+                MessageBox.Show(this, body, "应用未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
-
-        if (outcome.Cancelled)
+        catch (Exception ex)
         {
-            bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
-            SetStatus(outcome.Summary, needsAttention ? StatusTone.Warning : StatusTone.Idle);
-
-            string body = outcome.Summary;
-            if (outcome.NotRestored.Count > 0)
+            if (!IsDisposed)
             {
-                body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
-            }
-            if (outcome.NeedsManualCheck.Count > 0)
-            {
-                body += "\n\n以下配置状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
-            }
-
-            MessageBox.Show(this, body, needsAttention ? "已取消，但有未恢复的配置" : "已取消",
-                MessageBoxButtons.OK, needsAttention ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
-            return;
-        }
-
-        if (outcome.Success)
-        {
-            string summary = outcome.Summary;
-            StatusTone tone = StatusTone.Ok;
-            string? primaryWarning = null;
-
-            if (primary is { Available: true })
-            {
-                summary += " 主屏锁屏图已同步。";
-                _primaryApiBadge.Text = "已同步";
-                _primaryApiBadge.ForeColor = UiTheme.Success;
-            }
-            else if (primary is { Available: false })
-            {
-                summary = "副屏已应用，但主屏锁屏图设置失败。";
-                tone = StatusTone.Warning;
-                _primaryApiBadge.Text = "设置失败";
-                _primaryApiBadge.ForeColor = UiTheme.Warning;
-                primaryWarning = primary.Message + "\n" + primary.Detail
-                    + "\n\n副屏配置已经生效；可以再点一次「应用到双屏」重试主屏，"
-                    + "或在「设置 → 个性化 → 锁屏界面」手动选择同一张原图。";
-            }
-
-            SetStatus(summary, tone);
-
-            var messages = new List<string>();
-            if (primaryWarning is not null)
-            {
-                messages.Add(primaryWarning);
-            }
-            messages.AddRange(outcome.Warnings);
-            if (messages.Count > 0)
-            {
-                MessageBox.Show(this, string.Join("\n\n", messages),
-                    primaryWarning is null ? "应用成功，但有提醒" : "副屏已应用，主屏未完成",
-                    MessageBoxButtons.OK,
-                    primaryWarning is null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                SetStatus("应用过程中出现异常：" + ex.Message, StatusTone.Warning);
+                MessageBox.Show(this, "应用过程中出现异常，副屏配置可能未完成，请检查：\n\n" + ex.Message,
+                    "应用异常", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
-        else
+        finally
         {
-            SetStatus(outcome.Summary, StatusTone.Warning);
-            string body = outcome.Summary;
-            if (outcome.NotRestored.Count > 0)
+            _applying = false;
+            if (!IsDisposed)
             {
-                body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+                UseWaitCursor = false;
+                _lockButton.Enabled = true;
+                UpdateActionState();
             }
-            if (outcome.NeedsManualCheck.Count > 0)
-            {
-                body += "\n\n以下配置读不到或状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
-            }
-            if (outcome.Steps.Count > 0)
-            {
-                body += "\n\n" + string.Join("\n", outcome.Steps);
-            }
-            MessageBox.Show(this, body, "应用未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
-    private void OnPrimaryProbeClicked(object? sender, EventArgs e)
+    private async void OnPrimaryProbeClicked(object? sender, EventArgs e)
     {
-        PrimarySetResult result = PrimaryLockScreen.Probe();
-
-        if (result.Available)
+        _primaryProbeButton.Enabled = false;
+        try
         {
-            _primaryApiBadge.Text = "接口可用";
-            _primaryApiBadge.ForeColor = UiTheme.Success;
-            SetStatus("Windows 公开接口可用。", StatusTone.Ok);
-            return;
-        }
+            PrimarySetResult result = await PrimaryLockScreen.ProbeAsync();
+            if (IsDisposed)
+            {
+                return;
+            }
 
-        _primaryApiBadge.Text = "接口不可用 · 需手动设置";
-        _primaryApiBadge.ForeColor = UiTheme.Warning;
-        SetStatus("Windows 公开接口不可用，请手动设置主屏锁屏图。", StatusTone.Warning);
-        MessageBox.Show(this,
-            "主屏需要手动设置。\n\n" + result.Message + "\n\n" + result.Detail +
-            "\n\n请在「设置 → 个性化 → 锁屏界面」为主屏选择同一张原图。本工具不会绕过系统限制。",
-            "主屏锁屏图", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (result.IsSuccess)
+            {
+                _primaryApiBadge.Text = "接口可读";
+                _primaryApiBadge.ForeColor = UiTheme.Success;
+                _toolTip.SetToolTip(_primaryApiBadge, result.Detail);
+                SetStatus("已读取当前主屏锁屏图（仅读取，未测试写入）。", StatusTone.Ok);
+                return;
+            }
+
+            _primaryApiBadge.Text = "读取失败";
+            _primaryApiBadge.ForeColor = UiTheme.Warning;
+            SetStatus("读取当前主屏锁屏图失败。", StatusTone.Warning);
+            MessageBox.Show(this,
+                "读取当前主屏锁屏图失败。\n\n" + result.Message + "\n" + result.Detail +
+                "\n\n这只说明当前读不到锁屏图路径；应用时仍会实际尝试设置，失败会单独提示。",
+                "主屏锁屏图", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _primaryProbeButton.Enabled = true;
+            }
+        }
     }
 
     private void RunLockScreenTest()

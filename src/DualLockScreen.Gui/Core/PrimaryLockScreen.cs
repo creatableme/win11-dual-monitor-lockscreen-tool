@@ -4,71 +4,156 @@ using Windows.System.UserProfile;
 
 namespace DualLockScreen.Core;
 
-public sealed record PrimarySetResult(bool Available, string Message, string Detail);
+public enum PrimarySetState
+{
+    /// <summary>设置完成，且读回路径与原图一致。</summary>
+    Success,
+
+    /// <summary>接口调用返回了，但读回路径与原图不一致或读不到，无法确认是否生效。</summary>
+    Unconfirmed,
+
+    /// <summary>接口调用抛出异常，主屏没有确认修改。</summary>
+    Error,
+}
+
+public sealed record PrimarySetResult(PrimarySetState State, string Message, string Detail)
+{
+    public bool IsSuccess => State == PrimarySetState.Success;
+
+    public bool IsUnconfirmed => State == PrimarySetState.Unconfirmed;
+
+    public bool IsError => State == PrimarySetState.Error;
+}
 
 /// <summary>
-/// 主屏锁屏图：直接调用 Windows.System.UserProfile.LockScreen.SetImageFileAsync。
+/// 主屏锁屏图：调用 Windows.System.UserProfile.LockScreen。
 ///
 /// 实测 Windows 11 25H2（build 26200）上，免安装的传统桌面进程也能调用成功，
-/// 不需要 MSIX 包标识，因此这里不再用 GetCurrentPackageFullName 做前置拦截；
-/// 是否可用以实际调用结果为准。
-/// WinRT 的异步调用统一放到线程池（MTA）执行，避免阻塞 WinForms 的 STA 消息循环。
+/// 不需要 MSIX 包标识；是否可用以实际调用结果为准。
+/// WinRT 的异步调用统一放到线程池（MTA）执行，界面只 await 结果，不阻塞消息循环。
 /// </summary>
 public static class PrimaryLockScreen
 {
-    public static PrimarySetResult Probe()
+    /// <summary>
+    /// 只读检查：读取当前主屏锁屏图路径，不测试写入。
+    /// 成功只代表接口可读，不代表 SetImageFileAsync 一定能写。
+    /// </summary>
+    public static async Task<PrimarySetResult> ProbeAsync()
     {
         try
         {
-            return Task.Run(() =>
+            return await Task.Run(() =>
             {
                 Uri? current = LockScreen.OriginalImageFile;
                 return new PrimarySetResult(
-                    true,
-                    "主屏可自动设置",
+                    PrimarySetState.Success,
+                    "LockScreen 接口可读",
                     current is null
-                        ? "LockScreen.SetImageFileAsync 可调用；当前未读到锁屏图路径。"
-                        : "LockScreen.SetImageFileAsync 可调用；当前锁屏图：" + current);
-            }).GetAwaiter().GetResult();
+                        ? "仅读取当前壁纸，未读到路径；未测试写入。"
+                        : "仅读取当前壁纸，未测试写入；当前：" + current);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             return new PrimarySetResult(
-                false,
-                "主屏接口不可用，请手动设置",
-                $"LockScreen 调用失败：{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}");
+                PrimarySetState.Error,
+                "主屏锁屏图读取失败",
+                $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}");
         }
     }
 
-    /// <summary>把主屏锁屏图设置为指定原图，并读回 OriginalImageFile 核对。</summary>
-    public static PrimarySetResult SetImage(string path)
+    public static PrimarySetResult Probe() => ProbeAsync().GetAwaiter().GetResult();
+
+    /// <summary>
+    /// 把主屏锁屏图设置为指定原图。调用完成后读回 OriginalImageFile，
+    /// 只有读回路径与原图一致才算 Success；读回不一致或读不到返回 Unconfirmed。
+    /// </summary>
+    public static async Task<PrimarySetResult> SetImageAsync(string path)
     {
         string fullPath = Path.GetFullPath(path);
         try
         {
-            return Task.Run(async () =>
+            return await Task.Run(async () =>
             {
                 StorageFile file = await StorageFile.GetFileFromPathAsync(fullPath);
                 await LockScreen.SetImageFileAsync(file);
 
-                Uri? current = LockScreen.OriginalImageFile;
-                string readback = current?.ToString() ?? "(null)";
-                bool matches = current is not null
-                    && string.Equals(Path.GetFullPath(current.LocalPath), fullPath, StringComparison.OrdinalIgnoreCase);
+                Uri? current;
+                try
+                {
+                    current = LockScreen.OriginalImageFile;
+                }
+                catch (Exception ex)
+                {
+                    return new PrimarySetResult(
+                        PrimarySetState.Unconfirmed,
+                        "主屏接口调用完成，但未能确认",
+                        "读取当前锁屏图失败：" + $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}");
+                }
 
-                return new PrimarySetResult(
-                    true,
-                    "主屏锁屏图已设置",
-                    matches ? "读回一致：" + readback : "调用成功；读回路径：" + readback);
-            }).GetAwaiter().GetResult();
+                string? readback = null;
+                try
+                {
+                    readback = current?.LocalPath;
+                }
+                catch
+                {
+                    // 非文件 URI 时 LocalPath 会抛异常，按读回不一致处理。
+                }
+
+                return ClassifyReadback(fullPath, readback);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             return new PrimarySetResult(
-                false,
+                PrimarySetState.Error,
                 "主屏锁屏图设置失败",
                 $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}");
         }
+    }
+
+    public static PrimarySetResult SetImage(string path) => SetImageAsync(path).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// 读回判定：只有路径完全一致才算成功。供设置流程和自检共用。
+    /// </summary>
+    public static PrimarySetResult ClassifyReadback(string expectedPath, string? readbackPath)
+    {
+        string expected = Path.GetFullPath(expectedPath);
+        if (string.IsNullOrWhiteSpace(readbackPath))
+        {
+            return new PrimarySetResult(
+                PrimarySetState.Unconfirmed,
+                "主屏接口调用完成，但未能确认",
+                $"原图：{expected}；读回：空。无法确认主屏是否已切换。");
+        }
+
+        string actual;
+        try
+        {
+            actual = Path.GetFullPath(readbackPath);
+        }
+        catch (Exception ex)
+        {
+            return new PrimarySetResult(
+                PrimarySetState.Unconfirmed,
+                "主屏接口调用完成，但未能确认",
+                $"原图：{expected}；读回路径无法解析：{readbackPath}（{ex.Message}）。");
+        }
+
+        if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+        {
+            return new PrimarySetResult(
+                PrimarySetState.Unconfirmed,
+                "主屏接口调用完成，但未能确认",
+                $"原图：{expected}；读回：{actual}。路径不一致，不能确认主屏已切换。");
+        }
+
+        return new PrimarySetResult(
+            PrimarySetState.Success,
+            "主屏锁屏图已设置并确认",
+            "读回一致：" + actual);
     }
 
     public static bool OpenWindowsLockScreenSettings()
