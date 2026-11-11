@@ -20,15 +20,23 @@ public sealed class ApplyOutcome
     public IReadOnlyList<string> Steps { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 
-    /// <summary>回滚失败、没能恢复原内容的配置文件，逐条点名。</summary>
+    /// <summary>尝试恢复但失败、仍未回到原内容的配置文件。</summary>
     public IReadOnlyList<string> NotRestored { get; init; } = Array.Empty<string>();
 
-    public static ApplyOutcome Fail(string summary, IReadOnlyList<string>? steps = null, IReadOnlyList<string>? notRestored = null) => new()
+    /// <summary>读不到、无法判断状态，需要人工检查的配置文件。</summary>
+    public IReadOnlyList<string> NeedsManualCheck { get; init; } = Array.Empty<string>();
+
+    public static ApplyOutcome Fail(
+        string summary,
+        IReadOnlyList<string>? steps = null,
+        IReadOnlyList<string>? notRestored = null,
+        IReadOnlyList<string>? needsManual = null) => new()
     {
         Success = false,
         Summary = summary,
         Steps = steps ?? Array.Empty<string>(),
         NotRestored = notRestored ?? Array.Empty<string>(),
+        NeedsManualCheck = needsManual ?? Array.Empty<string>(),
     };
 
     public static ApplyOutcome Cancel(string summary = "已取消，未写入任何配置。") => new()
@@ -40,20 +48,30 @@ public sealed class ApplyOutcome
 }
 
 /// <summary>
-/// 一次「应用」的完整流程：生成独立裁切图 → 写 Microzello → （必要时提权）写 VoidVolker → 读回校验。
+/// 一次「应用」的完整流程：生成独立裁切图 → 先解析并生成两份新内容 → 依次写入 → 读回核对 → 必要时回滚。
 ///
 /// 关键约束：
-/// - 裁切图按"原图指纹"命名，换图一定落到新文件，上一张被配置引用的图不会被覆盖；
-/// - 写入顺序是先可回滚的 Microzello，再受保护的 VoidVolker，任一步失败都恢复已改动的配置；
-/// - 恢复失败时把具体路径记进 NotRestored，界面据此明确报告。
+/// - 两份配置在<b>任何写入之前</b>就完成解析与内容生成，解析失败不会留下半套改动；
+/// - 裁切图按原图指纹命名，换图一定落到新文件，不会被旧图覆盖；
+/// - VoidVolker 需要提权时，结果只以退出码为准，随后一律读回实际配置核对，
+///   因此"子进程结果丢失但配置已写入"能被正确识别，不会误判；
+/// - 失败时两份配置都恢复原文，恢复失败或读不到状态都会逐条点名。
 /// </summary>
 public sealed class ApplyService
 {
     private readonly ConfigContext _context;
+    private readonly IElevationRunner _elevation;
+    private readonly Func<string, bool> _requiresElevation;
 
-    public ApplyService(ConfigContext context)
+    /// <param name="requiresElevation">
+    /// 判断某个配置文件是否必须走提权路径。默认：临时测试目录永不提权，
+    /// 生产环境则看目标文件当前是否可写。
+    /// </param>
+    public ApplyService(ConfigContext context, IElevationRunner? elevation = null, Func<string, bool>? requiresElevation = null)
     {
         _context = context;
+        _elevation = elevation ?? new ElevationClient();
+        _requiresElevation = requiresElevation ?? (path => !context.IsTemporary && !ConfigFiles.CanWrite(path));
     }
 
     public ApplyPlan? BuildPlan(string imagePath, DisplayInfo secondary)
@@ -127,15 +145,12 @@ public sealed class ApplyService
         return problems;
     }
 
-    /// <param name="allowElevation">
-    /// 是否允许在写受保护的 VoidVolker 配置时请求管理员授权。
-    /// 无界面自检传 false：不弹 UAC，直接走"失败并回滚"的路径。
-    /// </param>
-    public ApplyOutcome Apply(ApplyPlan plan, Func<ApplyPlan, bool> confirm, bool allowElevation)
+    public ApplyOutcome Apply(ApplyPlan plan, Func<ApplyPlan, bool> confirm)
     {
         var steps = new List<string>();
         var warnings = new List<string>();
         var notRestored = new List<string>();
+        var needsManual = new List<string>();
 
         if (!confirm(plan))
         {
@@ -155,6 +170,7 @@ public sealed class ApplyService
         string microPath = plan.MicrozelloConfigPath;
         string voidPath = plan.VoidVolkerConfigPath;
 
+        // 2) 先把两份配置读出来、把新内容都生成好，再开始写。
         string? microRaw = JsonConfigDocument.ReadRaw(microPath);
         string? voidRaw = JsonConfigDocument.ReadRaw(voidPath);
         if (microRaw is null || voidRaw is null)
@@ -163,10 +179,24 @@ public sealed class ApplyService
             return ApplyOutcome.Fail("配置文件在应用过程中消失，已中止且未写入。", steps);
         }
 
-        // 2) Microzello（用户目录，先写；失败时回滚成本最低）。
+        string microNew;
+        string voidNew;
         try
         {
-            JsonConfigDocument.WriteAtomic(microPath, MicrozelloConfig.Compose(microRaw, plan.Secondary, plan.SourceImagePath));
+            microNew = MicrozelloConfig.Compose(microRaw, plan.Secondary, plan.SourceImagePath);
+            voidNew = VoidVolkerConfig.Compose(voidRaw, plan.FittedPath);
+        }
+        catch (Exception ex)
+        {
+            DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
+            return ApplyOutcome.Fail("配置解析失败，未写入任何文件：" + ex.Message, steps);
+        }
+
+        // 3) Microzello（用户目录，先写，回滚成本最低）。
+        try
+        {
+            JsonConfigDocument.WriteAtomic(microPath, microNew);
+            steps.Add("Microzello 配置已写入。");
         }
         catch (Exception ex)
         {
@@ -174,55 +204,17 @@ public sealed class ApplyService
             return ApplyOutcome.Fail("写入 Microzello 配置失败，未改动任何配置：" + ex.Message, steps);
         }
 
-        if (!MicrozelloConfig.Verify(microPath, plan.Secondary, plan.SourceImagePath, out string microDetail))
+        // 4) VoidVolker（ProgramData，通常需要提权）。
+        ElevationResult? elevation = null;
+        string? inProcessError = null;
+
+        if (_requiresElevation(voidPath))
         {
-            Restore(microPath, microRaw, notRestored);
-            DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
-            return ApplyOutcome.Fail($"Microzello 配置读回校验未通过（{microDetail}），已尝试回滚。", steps, notRestored);
-        }
-        steps.Add("Microzello 配置已写入并读回校验：" + microDetail);
-
-        // 3) VoidVolker（ProgramData，通常需要管理员权限）。
-        string voidNew = VoidVolkerConfig.Compose(voidRaw, plan.FittedPath);
-
-        if (ConfigFiles.CanWrite(voidPath))
-        {
-            try
-            {
-                JsonConfigDocument.WriteAtomic(voidPath, voidNew);
-            }
-            catch (Exception ex)
-            {
-                Restore(microPath, microRaw, notRestored);
-                DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
-                return ApplyOutcome.Fail("写入 VoidVolker 配置失败，已尝试回滚：" + ex.Message, steps, notRestored);
-            }
-
-            if (!VoidVolkerConfig.Verify(voidPath, plan.FittedPath, out string voidDetail))
-            {
-                Restore(voidPath, voidRaw, notRestored);
-                Restore(microPath, microRaw, notRestored);
-                DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
-                return ApplyOutcome.Fail($"VoidVolker 配置读回校验未通过（{voidDetail}），已尝试回滚。", steps, notRestored);
-            }
-
-            steps.Add("VoidVolker 配置已写入并读回校验：" + voidDetail);
-        }
-        else
-        {
-            if (!allowElevation)
-            {
-                Restore(microPath, microRaw, notRestored);
-                DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
-                return ApplyOutcome.Fail(
-                    $"VoidVolker 配置受保护、需要管理员授权（{voidPath}），当前模式未提权，已回滚。", steps, notRestored);
-            }
-
-            ElevationResult elevation = ElevationClient.Write(_context, voidPath, voidRaw, voidNew);
+            elevation = _elevation.Run(plan.FittedPath);
 
             if (elevation.Cancelled)
             {
-                Restore(microPath, microRaw, notRestored);
+                RestoreToOriginal(microPath, microRaw, notRestored, needsManual);
                 DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
                 return new ApplyOutcome
                 {
@@ -230,37 +222,103 @@ public sealed class ApplyService
                     Summary = "已取消：没有获得管理员授权，原配置与原壁纸保持不变。",
                     Steps = steps,
                     NotRestored = notRestored,
+                    NeedsManualCheck = needsManual,
                 };
             }
 
-            if (!elevation.Ok)
+            steps.Add(elevation.ResultLost
+                ? "提权子进程未返回可信结果，改为读回实际配置判断。"
+                : elevation.Ok
+                    ? "提权子进程报告成功，读回核对中。"
+                    : "提权子进程报告失败：" + elevation.Detail + "，读回核对中。");
+        }
+        else
+        {
+            try
             {
-                Restore(microPath, microRaw, notRestored);
-                DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
-                return ApplyOutcome.Fail(
-                    "VoidVolker 配置写入失败，已尝试回滚：" + elevation.Detail, steps, notRestored);
+                JsonConfigDocument.WriteAtomic(voidPath, voidNew);
+                steps.Add("VoidVolker 配置已写入（当前权限可写）。");
+            }
+            catch (Exception ex)
+            {
+                inProcessError = ex.Message;
+                steps.Add("VoidVolker 配置写入失败：" + ex.Message);
+            }
+        }
+
+        // 5) 一律读回两份实际配置，再下结论（子进程结果丢失时也能判对）。
+        bool microOk = MicrozelloConfig.Verify(microPath, plan.Secondary, plan.SourceImagePath, out string microDetail);
+        bool voidOk = VoidVolkerConfig.Verify(voidPath, plan.FittedPath, out string voidDetail);
+        steps.Add($"读回核对：Microzello={(microOk ? "符合预期" : "未达预期")}（{microDetail}），VoidVolker={(voidOk ? "符合预期" : "未达预期")}（{voidDetail}）");
+
+        if (microOk && voidOk)
+        {
+            if (elevation is { ResultLost: true })
+            {
+                warnings.Add("提权子进程没有返回可信结果，但读回两份配置均已生效。");
             }
 
-            steps.Add("VoidVolker 配置已通过管理员授权写入并读回校验：" + elevation.Detail);
+            if (ProcessIsRunning("LockScreenWallpaper"))
+            {
+                warnings.Add("Microzello 正在运行，替换壁纸后需重启托盘程序才会生效（本轮未自动重启）。");
+            }
+            if (ProcessIsRunning("LogonService"))
+            {
+                warnings.Add("VoidVolker Logon Service 正在运行，实际效果需锁屏验证。");
+            }
+
+            return new ApplyOutcome
+            {
+                Success = true,
+                Summary = $"已应用：副屏使用 {plan.Secondary.Width}×{plan.Secondary.Height} 裁切副本（文件名含原图指纹），Microzello 使用原图。",
+                Steps = steps,
+                Warnings = warnings,
+                NotRestored = notRestored,
+                NeedsManualCheck = needsManual,
+            };
         }
 
-        if (ProcessIsRunning("LockScreenWallpaper"))
+        // 6) 没达到预期：两份配置都恢复原文，并逐条说明结果。
+        string reason = BuildFailureReason(elevation, inProcessError, microOk, voidOk);
+        RestoreToOriginal(microPath, microRaw, notRestored, needsManual);
+        RestoreToOriginal(voidPath, voidRaw, notRestored, needsManual);
+        DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
+
+        if (notRestored.Count == 0 && needsManual.Count == 0)
         {
-            warnings.Add("Microzello 正在运行，替换壁纸后需重启托盘程序才会生效（本轮未自动重启）。");
-        }
-        if (ProcessIsRunning("LogonService"))
-        {
-            warnings.Add("VoidVolker Logon Service 正在运行，实际效果需锁屏验证。");
+            steps.Add("两份配置已恢复到应用前的内容。");
         }
 
-        return new ApplyOutcome
+        return ApplyOutcome.Fail(reason, steps, notRestored, needsManual);
+    }
+
+    private static string BuildFailureReason(ElevationResult? elevation, string? inProcessError, bool microOk, bool voidOk)
+    {
+        if (elevation is { Cancelled: true })
         {
-            Success = true,
-            Summary = $"已应用：副屏使用 {plan.Secondary.Width}×{plan.Secondary.Height} 裁切副本（文件名含原图指纹），Microzello 使用原图。",
-            Steps = steps,
-            Warnings = warnings,
-            NotRestored = notRestored,
-        };
+            return "已取消：没有获得管理员授权，原配置与原壁纸保持不变。";
+        }
+        if (!microOk)
+        {
+            return "Microzello 配置读回未达预期，已按实际配置回滚。";
+        }
+        if (elevation is { ResultLost: true })
+        {
+            return "提权子进程未返回可信结果，且读回 VoidVolker 配置未生效，已按实际配置回滚。";
+        }
+        if (elevation is { Ok: false })
+        {
+            return "VoidVolker 写入未成功：" + elevation.Detail + "。已按实际配置回滚。";
+        }
+        if (inProcessError is not null)
+        {
+            return "VoidVolker 写入失败：" + inProcessError + "。已按实际配置回滚。";
+        }
+        if (!voidOk)
+        {
+            return "VoidVolker 配置读回未达预期，已按实际配置回滚。";
+        }
+        return "应用未完成，已按实际配置回滚。";
     }
 
     /// <summary>生成或复用副屏裁切图。同一张原图（指纹相同）复用已有文件，不会重写被引用的图片。</summary>
@@ -286,11 +344,51 @@ public sealed class ApplyService
         return $"已生成副屏裁切图 {plan.Secondary.Width}×{plan.Secondary.Height}：{plan.FittedPath}";
     }
 
-    private static void Restore(string path, string? originalContent, List<string> notRestored)
+    /// <summary>
+    /// 把某个配置恢复到应用前的内容，并验证恢复结果。
+    /// 读不到、已是原文、恢复失败、恢复后不一致，分别给出对应结论。
+    /// </summary>
+    private static void RestoreToOriginal(string path, string rawOriginal, List<string> notRestored, List<string> needsManual)
     {
-        if (!ConfigFiles.TryRestore(path, originalContent, out string error))
+        string? now;
+        try
         {
-            notRestored.Add($"{path}（{error}）");
+            now = JsonConfigDocument.ReadRaw(path);
+        }
+        catch (Exception ex)
+        {
+            needsManual.Add($"{path}（无法读取，状态未知：{ex.Message}）");
+            return;
+        }
+
+        if (now is null)
+        {
+            needsManual.Add($"{path}（文件已不存在，无法自动恢复）");
+            return;
+        }
+
+        if (string.Equals(now, rawOriginal, StringComparison.Ordinal))
+        {
+            return; // 本来就是原内容，无需写入。
+        }
+
+        if (!ConfigFiles.TryRestore(path, rawOriginal, out string restoreError))
+        {
+            notRestored.Add($"{path}（{restoreError}）");
+            return;
+        }
+
+        try
+        {
+            string after = JsonConfigDocument.ReadRaw(path) ?? string.Empty;
+            if (!string.Equals(after, rawOriginal, StringComparison.Ordinal))
+            {
+                notRestored.Add($"{path}（恢复后内容与原文不一致）");
+            }
+        }
+        catch (Exception ex)
+        {
+            notRestored.Add($"{path}（恢复后无法读回：{ex.Message}）");
         }
     }
 

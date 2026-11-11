@@ -804,7 +804,7 @@ public sealed class MainForm : Form
         UseWaitCursor = true;
         try
         {
-            outcome = _applyService.Apply(plan, _ => true, allowElevation: true);
+            outcome = _applyService.Apply(plan, _ => true);
         }
         finally
         {
@@ -837,6 +837,10 @@ public sealed class MainForm : Form
             if (outcome.NotRestored.Count > 0)
             {
                 body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+            }
+            if (outcome.NeedsManualCheck.Count > 0)
+            {
+                body += "\n\n以下配置读不到或状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
             }
             if (outcome.Steps.Count > 0)
             {

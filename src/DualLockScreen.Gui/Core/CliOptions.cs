@@ -8,7 +8,10 @@ public sealed class CliOptions
     public string? SecondarySize { get; private set; }
     public string? ResultPath { get; private set; }
     public string? ScreenshotPath { get; private set; }
-    public string? ElevatedApplyPath { get; private set; }
+    public string? ElevatedWallpaperPath { get; private set; }
+
+    /// <summary>只要出现过 --elevated-set-wallpaper 就算进入提权模式，参数缺失也要按错误返回，不落回界面。</summary>
+    public bool ElevatedMode { get; private set; }
     public int ScreenshotDelayMs { get; private set; } = 1400;
     public bool ApplyCheck { get; private set; }
     public bool DemoPaths { get; private set; }
@@ -46,8 +49,9 @@ public sealed class CliOptions
                 case "--apply-check":
                     options.ApplyCheck = true;
                     break;
-                case "--elevated-apply":
-                    options.ElevatedApplyPath = Next(args, ref i);
+                case "--elevated-set-wallpaper":
+                    options.ElevatedWallpaperPath = Next(args, ref i);
+                    options.ElevatedMode = true;
                     break;
                 case "--demo-paths":
                     options.DemoPaths = true;
@@ -86,7 +90,8 @@ public sealed class CliOptions
           --result <文件>        apply-check 的 JSON 结果写入指定文件
           --screenshot <文件>    启动后自动截图并退出（用于交付界面截图）
           --demo-paths           截图时把本机用户目录显示为虚构路径（只影响显示文本）
-          --elevated-apply <计划文件>
-                                 提权子进程入口：只写计划里已确认的 VoidVolker 配置
+          --elevated-set-wallpaper <png>
+                                 提权子进程入口：只写固定路径的 VoidVolker 配置，
+                                 且只接受固定输出目录内的 PNG；不接受 --config-root
         """;
 }

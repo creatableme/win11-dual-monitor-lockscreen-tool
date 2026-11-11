@@ -16,11 +16,12 @@ internal static class Program
             return 0;
         }
 
-        // 提权子进程入口：不初始化界面，只按计划写一处配置。
-        if (!string.IsNullOrWhiteSpace(options.ElevatedApplyPath))
+        // 提权子进程入口：不初始化界面，只把固定路径的 VoidVolker 配置指向给定裁切图。
+        // 这里刻意只传壁纸路径；--config-root 会被提权端拒绝，测试一律走普通权限路径。
+        if (options.ElevatedMode)
         {
             NativeMethods.AttachConsole();
-            return ElevatedConfigWriter.Run(options.ElevatedApplyPath, options.ConfigRoot);
+            return ElevatedConfigWriter.Run(options.ElevatedWallpaperPath ?? string.Empty, options.ConfigRoot);
         }
 
         ApplicationConfiguration.Initialize();

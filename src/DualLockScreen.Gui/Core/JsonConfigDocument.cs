@@ -56,6 +56,12 @@ internal static class JsonConfigDocument
             Directory.CreateDirectory(directory);
         }
 
+        // 目标被标记为只读时明确拒绝，而不是靠 Move 覆盖把它绕过去。
+        if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
+        {
+            throw new UnauthorizedAccessException("目标文件为只读，未写入：" + path);
+        }
+
         string temp = path + ".dls-" + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -67,56 +73,6 @@ internal static class JsonConfigDocument
             if (File.Exists(temp))
             {
                 File.Delete(temp);
-            }
-        }
-    }
-}
-
-/// <summary>多文件写入事务：提交前快照，任一步失败可整体回滚到原配置。</summary>
-internal sealed class ConfigTransaction
-{
-    private readonly List<Entry> _entries = new();
-
-    private sealed record Entry(string Path, string? Before, string After);
-
-    public IReadOnlyList<string> Paths => _entries.Select(e => e.Path).ToList();
-
-    public void Stage(string path, string after)
-    {
-        string? before = JsonConfigDocument.ReadRaw(path);
-        _entries.Add(new Entry(path, before, after));
-    }
-
-    public void Commit()
-    {
-        foreach (Entry entry in _entries)
-        {
-            JsonConfigDocument.WriteAtomic(entry.Path, entry.After);
-        }
-    }
-
-    /// <summary>把已写入的文件恢复为提交前的内容；提交前不存在的文件会被删除。</summary>
-    public void Rollback()
-    {
-        foreach (Entry entry in Enumerable.Reverse(_entries))
-        {
-            try
-            {
-                if (entry.Before is null)
-                {
-                    if (File.Exists(entry.Path))
-                    {
-                        File.Delete(entry.Path);
-                    }
-                }
-                else
-                {
-                    JsonConfigDocument.WriteAtomic(entry.Path, entry.Before);
-                }
-            }
-            catch
-            {
-                // 回滚尽力而为：单个文件恢复失败不阻断其它文件的恢复。
             }
         }
     }

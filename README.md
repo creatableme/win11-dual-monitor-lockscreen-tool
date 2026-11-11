@@ -35,7 +35,8 @@ dotnet run --project src/DualLockScreen.Gui
   1. 以副屏分辨率生成裁切副本，输出到 `%LOCALAPPDATA%\DualLockScreen\fitted\`，文件名带原图指纹（`fitted-<设备>-<宽>x<高>-<原图 SHA-256 前 8 位>.png`）。换图一定落到新文件，上一张仍被配置引用的裁切图不会被覆盖；同一张图重复应用则复用同一文件。
   2. 把原图路径写入 Microzello 的 `%APPDATA%\LockScreenWallpaper\settings.json`（`DefaultImagePath` 与 `PerMonitorImages[设备名]`，该程序自己裁切）；
   3. 把裁切副本路径写入 VoidVolker 的 `%ProgramData%\VoidVolker\LockScreen\settings.json`（`wallpaper` 加 `wallpaperMode=one`，该模式只作用于非主屏）。
-- 写入顺序是先 Microzello（用户目录、可回滚），再 VoidVolker（受保护）。每一步都读回校验；失败时恢复已改动的配置，并清理本次新生成、又没有任何配置引用的裁切图。**恢复失败会点名具体文件**，不会只说"失败"。
+- 两份配置在**任何写入之前**就完成解析与新内容生成，解析失败不会留下半套改动。写入顺序是先 Microzello（用户目录、可回滚），再 VoidVolker（受保护）。
+- 写完后一律读回两份实际配置再下结论；失败时按实际内容回滚，并清理本次新生成、又没有任何配置引用的裁切图。**恢复失败会点名具体文件**；配置读不到、状态无法确认时单独列成"需要人工检查"。
 - 在确认框点取消不写任何文件。
 - 界面上有两个组件的只读状态：程序是否安装、配置是否存在、Logon Service 是否在运行。
 
@@ -44,9 +45,13 @@ dotnet run --project src/DualLockScreen.Gui
 `%ProgramData%\VoidVolker\LockScreen\settings.json` 默认只有 Administrators 可写，`BUILTIN\Users` 只有读权限，普通权限的程序写不进去。
 
 - 程序平时以普通权限运行（清单是 `asInvoker`，没有改成 requireAdministrator）。
-- 只有点「应用」、且探测到该文件确实不可写时，才通过 UAC 拉起一次提权子进程（`--elevated-apply`），只写这一处配置。
-- 提权子进程不信任计划里的路径：它用同一套 `ConfigContext` 重新解析 VoidVolker 配置路径，与计划里的 target 逐字符比对，不一致直接拒绝；写入前比对当前内容、写入后读回校验，校验失败立即恢复原文。
+- 只有点「应用」、且探测到该文件确实不可写时，才通过 UAC 拉起一次提权子进程（`--elevated-set-wallpaper`），只写这一处配置。
+- 提权入口的输入面很窄：目标路径固定为 `%ProgramData%\VoidVolker\LockScreen\settings.json`（去掉了目录扫描回退），**不接受 `--config-root`**，也不接收 target、resultPath 或整份替换 JSON，只接收一个裁切图路径。
+- 这个路径还必须通过校验：绝对路径、位于固定输出目录 `%LOCALAPPDATA%\DualLockScreen\fitted\` 内、扩展名 `.png`、文件存在、PNG 签名正确。任何一条不满足都在写入之前返回拒绝。
+- 提权端自己读取当前配置，只改 `wallpaper` 与 `wallpaperMode`，其余字段（`screens`、`locale`、未知字段）原样保留；写入后读回校验，失败立即恢复原文。
+- 结果只通过**退出码**返回（0 成功、2 请求被拒、3 配置无效、4 写入失败已恢复、5 写入失败且恢复失败、9 拒绝测试目录）。普通进程随后读回实际配置核对——所以"子进程写了但结果丢失"不会被误判。
 - 用户拒绝 UAC（错误码 1223）时整体取消：Microzello 配置已回滚、壁纸保持原样，界面明确提示「已取消：没有获得管理员授权」。
+- 测试目录（`--config-root`）走的是独立的普通权限路径，永远不进入提权入口。
 
 ### 主屏的限制
 
@@ -60,18 +65,22 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
   --config-root .\work\apply-check --result .\work\apply-check.json
 ~~~
 
-`--apply-check` 只在 `--config-root` 指定的临时目录里读写，覆盖 10 项检查：
+`--apply-check` 只在 `--config-root` 指定的临时目录里读写，覆盖 14 项检查：
 
 1. 确认框取消时两份配置一字未改；
 2. 应用成功并生成副屏裁切图（尺寸等于副屏分辨率）；
 3. Microzello 写入原图路径；
 4. VoidVolker 写入裁切副本路径与 `wallpaperMode=one`；
 5. 上游其它字段（`RunAtStartup`、`screens`）原样保留；
-6. VoidVolker 写入被拒时回滚到原配置；
-7. **换图失败不覆盖旧图**：先成功应用图 A，再把临时 VoidVolker 配置设为只读并尝试应用图 B，要求报告失败、两份原配置内容一致、A 的裁切图 SHA-256 不变、B 落到独立文件名；
+6. 重复应用同一张图是幂等的：判成功、不重写裁切图、配置不变；
+7. **换图被拒时不覆盖旧图**：先成功应用图 A，再把临时 VoidVolker 配置设为只读并尝试应用图 B，要求报告失败、两份原配置内容一致、A 的裁切图 SHA-256 不变、B 落到独立文件名；
 8. 回滚失败时会点名未恢复的文件；
-9. 提权子进程拒绝计划里指向其它文件的 target；
-10. 提权子进程对已确认的 VoidVolker 路径写入并读回校验。
+9. 提权入口拒绝 `--config-root`（并比对真实配置 SHA-256 未变）；
+10. 提权入口拒绝固定输出目录以外的图片；
+11. 提权入口拒绝非 PNG、缺失文件与伪造 PNG 签名；
+12. 提权端更新只改 `wallpaper` 与 `wallpaperMode`，其余字段逐字段比对不变；
+13. **子进程结果丢失但配置已写入**：主进程读回两份配置，判定为已生效并给出提醒；
+14. **子进程结果丢失且未写入**：判定失败，Microzello 回滚、VoidVolker 保持原样。
 
 `--screenshot <文件>` 启动后自动截图；`--demo-paths` 把界面上的用户目录显示成虚构路径（只影响显示，不改变写入目标），用于对外截图。`samples\sample-wallpaper-16x9.png` 是脚本生成的 3840 × 2160 示例图，不含个人素材。
 

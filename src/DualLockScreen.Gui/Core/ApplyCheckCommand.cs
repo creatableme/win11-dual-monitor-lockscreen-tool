@@ -1,15 +1,16 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Encodings.Web;
 
 namespace DualLockScreen.Core;
 
 /// <summary>
-/// 无界面的应用流程自检：成功 / 取消 / 写入被拒回滚 / 换图失败不覆盖旧图 四条路径都走 ApplyService 的真实代码。
-/// 必须带 --config-root，否则直接拒绝，避免误改系统配置。
+/// 无界面自检：业务回归 + 提权入口边界 + 结果丢失时的状态判定。
+/// 全部写入 --config-root 指定的临时目录；生产提权入口只做"拒绝"方向的验证，
+/// 每次调用前后都比对真实 VoidVolker 配置的 SHA-256，确认没有被碰到。
 /// </summary>
 internal static class ApplyCheckCommand
 {
@@ -43,6 +44,8 @@ internal static class ApplyCheckCommand
             Console.WriteLine(json);
             return ok ? 0 : 1;
         }
+
+        string HashOf(string path) => File.Exists(path) ? Hashing.Sha256File(path) : "(missing)";
 
         void Add(string name, bool pass, string detail, JsonObject? extra = null)
         {
@@ -141,17 +144,20 @@ internal static class ApplyCheckCommand
             ["scale"] = Math.Round(Math.Max((double)secondary.Width / planA.SourceWidth, (double)secondary.Height / planA.SourceHeight), 6),
         };
 
-        string microBefore = JsonConfigDocument.ReadRaw(context.MicrozelloConfigPath) ?? string.Empty;
-        string voidBefore = JsonConfigDocument.ReadRaw(context.VoidVolkerConfigPath) ?? string.Empty;
+        string microPath = context.MicrozelloConfigPath;
+        string voidPath = context.VoidVolkerConfigPath;
+
+        string microBefore = JsonConfigDocument.ReadRaw(microPath) ?? string.Empty;
+        string voidBefore = JsonConfigDocument.ReadRaw(voidPath) ?? string.Empty;
 
         // 1. 取消：不写任何文件
-        ApplyOutcome cancel = service.Apply(planA, _ => false, allowElevation: false);
-        bool cancelUnchanged = RawEquals(context.MicrozelloConfigPath, microBefore) && RawEquals(context.VoidVolkerConfigPath, voidBefore);
+        ApplyOutcome cancel = service.Apply(planA, _ => false);
+        bool cancelUnchanged = RawEquals(microPath, microBefore) && RawEquals(voidPath, voidBefore);
         Add("取消时保留原配置", cancel.Cancelled && cancelUnchanged,
             cancelUnchanged ? "两处配置文件内容未变化" : "配置文件被改动");
 
         // 2. 成功：生成裁切图 + 写入两处配置
-        ApplyOutcome success = service.Apply(planA, _ => true, allowElevation: false);
+        ApplyOutcome success = service.Apply(planA, _ => true);
         bool fittedAOk = false;
         string fittedADetail = "未生成";
         if (File.Exists(planA.FittedPath))
@@ -162,13 +168,13 @@ internal static class ApplyCheckCommand
         }
         Add("应用成功并生成副屏裁切图", success.Success && fittedAOk, fittedADetail);
 
-        bool microWritten = MicrozelloConfig.Verify(context.MicrozelloConfigPath, secondary, planA.SourceImagePath, out string microDetail);
-        bool voidWritten = VoidVolkerConfig.Verify(context.VoidVolkerConfigPath, planA.FittedPath, out string voidDetail);
+        bool microWritten = MicrozelloConfig.Verify(microPath, secondary, planA.SourceImagePath, out string microDetail);
+        bool voidWritten = VoidVolkerConfig.Verify(voidPath, planA.FittedPath, out string voidDetail);
         Add("Microzello 配置写入原图路径", microWritten, microDetail);
         Add("VoidVolker 配置写入裁切副本路径", voidWritten, voidDetail);
 
-        string microAfterA = JsonConfigDocument.ReadRaw(context.MicrozelloConfigPath) ?? string.Empty;
-        string voidAfterA = JsonConfigDocument.ReadRaw(context.VoidVolkerConfigPath) ?? string.Empty;
+        string microAfterA = JsonConfigDocument.ReadRaw(microPath) ?? string.Empty;
+        string voidAfterA = JsonConfigDocument.ReadRaw(voidPath) ?? string.Empty;
         Add("保留上游其它字段（RunAtStartup / screens）",
             microAfterA.Contains("RunAtStartup", StringComparison.Ordinal) && voidAfterA.Contains("\"screens\"", StringComparison.Ordinal),
             "Microzello 含 RunAtStartup，VoidVolker 含 screens 数组");
@@ -181,26 +187,19 @@ internal static class ApplyCheckCommand
             ["sha256FittedA"] = shaA,
         };
 
-        // 3. VoidVolker 配置设为只读 → 写入被拒，Microzello 已写入的内容必须回滚
-        var voidFile = new FileInfo(context.VoidVolkerConfigPath);
-        ApplyOutcome blocked;
-        bool blockedUnchanged;
-        try
-        {
-            voidFile.IsReadOnly = true;
-            blocked = service.Apply(planA, _ => true, allowElevation: false);
-            blockedUnchanged = RawEquals(context.MicrozelloConfigPath, microAfterA) && RawEquals(context.VoidVolkerConfigPath, voidAfterA);
-        }
-        finally
-        {
-            voidFile.IsReadOnly = false;
-        }
+        // 3. 幂等：再应用同一张图。目标已是期望状态，应判成功，且不重写裁切图、不改配置。
+        var voidFile = new FileInfo(voidPath);
+        DateTime fittedWriteTime = File.GetLastWriteTimeUtc(planA.FittedPath);
+        ApplyOutcome repeat = service.Apply(planA, _ => true);
+        bool fittedUntouched = File.Exists(planA.FittedPath)
+                               && string.Equals(Hashing.Sha256File(planA.FittedPath), shaA, StringComparison.OrdinalIgnoreCase)
+                               && File.GetLastWriteTimeUtc(planA.FittedPath) == fittedWriteTime;
+        bool configsStable = RawEquals(microPath, microAfterA) && RawEquals(voidPath, voidAfterA);
+        Add("重复应用同一张图（幂等，不重写裁切图）",
+            repeat.Success && fittedUntouched && configsStable,
+            $"成功={(repeat.Success ? "是" : "否")}，裁切图未被重写={(fittedUntouched ? "是" : "否")}，配置未变={(configsStable ? "是" : "否")}");
 
-        Add("VoidVolker 写入被拒时回滚到原配置",
-            !blocked.Success && !blocked.Cancelled && blockedUnchanged,
-            blocked.Success ? "写入未失败，该路径未被触发" : $"{blocked.Summary} / {(blockedUnchanged ? "两份配置与失败前一致" : "配置被改动，回滚不完整")}");
-
-        // 4. 回归：A 已成功应用后换图 B，写入失败不得覆盖 A 的裁切图，也不得改动 A 的配置
+        // 4. 回归：A 已成功应用后换图 B，写入被拒不得覆盖 A 的裁切图，也不得改动 A 的配置
         ApplyOutcome regression;
         bool shaUnchanged;
         bool configsUnchanged;
@@ -208,9 +207,9 @@ internal static class ApplyCheckCommand
         try
         {
             voidFile.IsReadOnly = true;
-            regression = service.Apply(planB, _ => true, allowElevation: false);
+            regression = service.Apply(planB, _ => true);
             shaUnchanged = File.Exists(planA.FittedPath) && string.Equals(Hashing.Sha256File(planA.FittedPath), shaA, StringComparison.OrdinalIgnoreCase);
-            configsUnchanged = RawEquals(context.MicrozelloConfigPath, microAfterA) && RawEquals(context.VoidVolkerConfigPath, voidAfterA);
+            configsUnchanged = RawEquals(microPath, microAfterA) && RawEquals(voidPath, voidAfterA);
             distinctFile = !string.Equals(planA.FittedPath, planB.FittedPath, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -218,7 +217,7 @@ internal static class ApplyCheckCommand
             voidFile.IsReadOnly = false;
         }
 
-        Add("换图失败不覆盖旧裁切图（A→B 回归）",
+        Add("换图被拒时不覆盖旧裁切图（A→B 回归）",
             !regression.Success && shaUnchanged && configsUnchanged && distinctFile,
             regression.Success
                 ? "换图竟然成功了，回归前提不成立"
@@ -257,59 +256,148 @@ internal static class ApplyCheckCommand
         }
         Add("回滚失败会点名未恢复的文件", reported, reportDetail);
 
-        // 6. 提权子进程的边界：伪造一个指向其它文件的计划，必须被拒绝且不产生任何写入
-        string rootPath = Path.GetFullPath(options.ConfigRoot!);
-        string victim = Path.Combine(rootPath, "not-the-config.json");
-        string elevatedPlanPath = Path.Combine(rootPath, "elevated-plan.json");
-        string elevatedResultPath = Path.Combine(rootPath, "elevated-result.json");
+        // 6. 生产提权入口的边界：真实配置全程只读，前后比对 SHA-256
+        string realConfig = ConfigContext.ProductionVoidVolkerConfigPath;
+        string realHashBefore = HashOf(realConfig);
+        string fittedRoot = ConfigContext.ProductionFittedDirectory;
 
-        File.WriteAllText(victim, "{ \"marker\": \"untouched\" }");
-        var tamperedPlan = new JsonObject
+        int exitConfigRoot = ElevatedConfigWriter.Run(planA.FittedPath, options.ConfigRoot);
+        bool realUnchangedAfterConfigRoot = string.Equals(HashOf(realConfig), realHashBefore, StringComparison.OrdinalIgnoreCase);
+        Add("提权入口拒绝测试目录（--config-root）",
+            exitConfigRoot == ElevatedConfigWriter.ExitRejectedConfigRoot && realUnchangedAfterConfigRoot,
+            $"退出码={exitConfigRoot}（期望 {ElevatedConfigWriter.ExitRejectedConfigRoot}），真实配置未变={(realUnchangedAfterConfigRoot ? "是" : "否")}");
+
+        int exitOutside = ElevatedConfigWriter.Run(planA.FittedPath, null);
+        bool realUnchangedAfterOutside = string.Equals(HashOf(realConfig), realHashBefore, StringComparison.OrdinalIgnoreCase);
+        Add("提权入口拒绝固定输出目录以外的路径",
+            exitOutside == ElevatedConfigWriter.ExitRejectedRequest && realUnchangedAfterOutside,
+            $"退出码={exitOutside}（期望 {ElevatedConfigWriter.ExitRejectedRequest}），测试图位于 {Path.GetDirectoryName(planA.FittedPath)}");
+
+        string wrongExtension = Path.Combine(fittedRoot, "not-a-crop.jpg");
+        string missingPng = Path.Combine(fittedRoot, "not-exists-" + Guid.NewGuid().ToString("N") + ".png");
+        string fakePng = Path.Combine(fittedRoot, "invalid-signature-" + Guid.NewGuid().ToString("N") + ".png");
+        int exitExt;
+        int exitMissing;
+        int exitFake;
+        try
         {
-            ["target"] = victim,
-            ["expectedContent"] = "{ \"marker\": \"untouched\" }",
-            ["newContent"] = "{ \"marker\": \"tampered\" }",
-            ["resultPath"] = elevatedResultPath,
-        };
-        File.WriteAllText(elevatedPlanPath, tamperedPlan.ToJsonString(ReportOptions));
-        int tamperedExit = ElevatedConfigWriter.Run(elevatedPlanPath, options.ConfigRoot);
-        bool victimUntouched = File.ReadAllText(victim).Contains("untouched", StringComparison.Ordinal);
-        Add("提权子进程拒绝非确认配置路径", tamperedExit != 0 && victimUntouched,
-            $"退出码={tamperedExit}，目标文件未被改动={(victimUntouched ? "是" : "否")}");
-
-        // 7. 正例：计划指向已确认的 VoidVolker 配置时，同一段写入逻辑生效（临时目录可写，无需真的提权）
-        string voidRawNow = JsonConfigDocument.ReadRaw(context.VoidVolkerConfigPath) ?? string.Empty;
-        var legitPlan = new JsonObject
-        {
-            ["target"] = context.VoidVolkerConfigPath,
-            ["expectedContent"] = voidRawNow,
-            ["newContent"] = VoidVolkerConfig.Compose(voidRawNow, planA.FittedPath),
-            ["resultPath"] = elevatedResultPath,
-        };
-        File.WriteAllText(elevatedPlanPath, legitPlan.ToJsonString(ReportOptions));
-        int legitExit = ElevatedConfigWriter.Run(elevatedPlanPath, options.ConfigRoot);
-        bool legitWritten = VoidVolkerConfig.Verify(context.VoidVolkerConfigPath, planA.FittedPath, out string legitDetail);
-        ConfigFiles.TryRestore(context.VoidVolkerConfigPath, voidRawNow, out _);
-        Add("提权子进程只更新已确认的 VoidVolker 配置", legitExit == 0 && legitWritten,
-            $"退出码={legitExit}，{legitDetail}");
-
-        foreach (string temp in new[] { victim, elevatedPlanPath, elevatedResultPath })
+            // 在自家输出目录里放一个"扩展名是 png、内容不是 png"的文件，验证签名检查真的生效。
+            Directory.CreateDirectory(fittedRoot);
+            File.WriteAllText(fakePng, "not a png");
+            exitExt = ElevatedConfigWriter.Run(wrongExtension, null);
+            exitMissing = ElevatedConfigWriter.Run(missingPng, null);
+            exitFake = ElevatedConfigWriter.Run(fakePng, null);
+        }
+        finally
         {
             try
             {
-                if (File.Exists(temp))
+                if (File.Exists(fakePng))
                 {
-                    File.Delete(temp);
+                    File.Delete(fakePng);
                 }
             }
             catch
             {
-                // 临时文件清理失败不影响结论。
+                // 清理失败不影响结论。
             }
         }
 
+        bool realUnchangedAfterShapes = string.Equals(HashOf(realConfig), realHashBefore, StringComparison.OrdinalIgnoreCase);
+        Add("提权入口拒绝非 PNG、缺失文件与伪造 PNG",
+            exitExt == ElevatedConfigWriter.ExitRejectedRequest
+            && exitMissing == ElevatedConfigWriter.ExitRejectedRequest
+            && exitFake == ElevatedConfigWriter.ExitRejectedRequest
+            && realUnchangedAfterShapes,
+            $"非 PNG={exitExt}，缺失={exitMissing}，伪造签名={exitFake}（都期望 {ElevatedConfigWriter.ExitRejectedRequest}）");
+
+        // 7. 提权端只改两个字段，其余字段（含未知字段）原样保留
+        string richConfig =
+            """
+            {
+              "locale": "ru-RU",
+              "wallpaper": "C:\\Old\\old.png",
+              "wallpaperMode": "one",
+              "screens": [
+                { "id": "\\\\?\\DISPLAY#DEL40F6#5&2b0", "name": "DELL U2720Q", "wallpaper": "C:\\Old\\a.png" }
+              ],
+              "customField": { "keep": [1, 2, 3] }
+            }
+            """;
+        string composed = VoidVolkerConfig.Compose(richConfig, @"C:\New\fitted-abc123.png");
+        JsonObject originalNode = JsonConfigDocument.Parse(richConfig, "sample");
+        JsonObject composedNode = JsonConfigDocument.Parse(composed, "composed");
+        bool onlyTwoFieldsChanged =
+            composedNode["wallpaper"]?.GetValue<string>() == @"C:\New\fitted-abc123.png"
+            && composedNode["wallpaperMode"]?.GetValue<string>() == "one"
+            && JsonNode.DeepEquals(composedNode["screens"], originalNode["screens"])
+            && JsonNode.DeepEquals(composedNode["customField"], originalNode["customField"])
+            && composedNode["locale"]?.GetValue<string>() == "ru-RU";
+        Add("VoidVolker 更新只改 wallpaper 与 wallpaperMode", onlyTwoFieldsChanged,
+            onlyTwoFieldsChanged ? "locale / screens / 未知字段均原样保留" : "存在其它字段被改动");
+
+        // 8. 子进程结果丢失但配置已写入：主进程读回应识别为已生效
+        string microBeforeLost = JsonConfigDocument.ReadRaw(microPath) ?? string.Empty;
+        var lostButWritten = new ApplyService(context, new FakeElevationRunner(context, writeConfig: true), _ => true);
+        ApplyOutcome lostWrittenOutcome = lostButWritten.Apply(planB, _ => true);
+        bool voidPointsToB = VoidVolkerConfig.Verify(voidPath, planB.FittedPath, out _);
+        bool microPointsToB = MicrozelloConfig.Verify(microPath, secondary, planB.SourceImagePath, out _);
+        Add("子进程结果丢失但配置已写入 → 判定为已生效",
+            lostWrittenOutcome.Success && voidPointsToB && microPointsToB,
+            lostWrittenOutcome.Success
+                ? "读回两份配置均符合预期，按成功处理并给出提醒"
+                : "被误判为失败：" + lostWrittenOutcome.Summary,
+            new JsonObject
+            {
+                ["warnings"] = new JsonArray(lostWrittenOutcome.Warnings.Select(w => (JsonNode)w).ToArray()),
+                ["voidPointsToB"] = voidPointsToB,
+                ["microPointsToB"] = microPointsToB,
+            });
+
+        // 9. 子进程结果丢失且配置未写入：应判定失败，并把 Microzello 回滚到本次写入前的内容
+        string microBeforeLostRun = JsonConfigDocument.ReadRaw(microPath) ?? string.Empty;
+        string voidBeforeLost = JsonConfigDocument.ReadRaw(voidPath) ?? string.Empty;
+        var lostAndMissing = new ApplyService(context, new FakeElevationRunner(context, writeConfig: false), _ => true);
+        ApplyOutcome lostMissingOutcome = lostAndMissing.Apply(planA, _ => true);
+        bool rolledBackMicro = RawEquals(microPath, microBeforeLostRun);
+        bool voidStillB = RawEquals(voidPath, voidBeforeLost);
+        Add("子进程结果丢失且未写入 → 判定失败并回滚",
+            !lostMissingOutcome.Success && !lostMissingOutcome.Cancelled && rolledBackMicro && voidStillB,
+            lostMissingOutcome.Success
+                ? "被误判为成功"
+                : $"失败=是，Microzello 回滚={(rolledBackMicro ? "是" : "否")}，VoidVolker 保持原样={(voidStillB ? "是" : "否")}",
+            new JsonObject
+            {
+                ["summary"] = lostMissingOutcome.Summary,
+                ["notRestored"] = new JsonArray(lostMissingOutcome.NotRestored.Select(x => (JsonNode)x).ToArray()),
+            });
+
         bool allPassed = checks.All(c => (c as JsonObject)?["pass"]?.GetValue<bool>() == true);
         return Finish(allPassed, allPassed ? "全部检查通过" : "存在未通过的检查");
+    }
+
+    /// <summary>模拟提权子进程：可选择是否真的写入，并统一返回"结果丢失"。</summary>
+    private sealed class FakeElevationRunner : IElevationRunner
+    {
+        private readonly ConfigContext _context;
+        private readonly bool _writeConfig;
+
+        public FakeElevationRunner(ConfigContext context, bool writeConfig)
+        {
+            _context = context;
+            _writeConfig = writeConfig;
+        }
+
+        public ElevationResult Run(string wallpaperPath)
+        {
+            if (_writeConfig)
+            {
+                string raw = JsonConfigDocument.ReadRaw(_context.VoidVolkerConfigPath) ?? string.Empty;
+                JsonConfigDocument.WriteAtomic(_context.VoidVolkerConfigPath, VoidVolkerConfig.Compose(raw, wallpaperPath));
+            }
+
+            return new ElevationResult(false, false, true, "模拟：提权子进程结果丢失");
+        }
     }
 
     private static bool RawEquals(string path, string expected) =>

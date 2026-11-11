@@ -1,119 +1,92 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace DualLockScreen.Core;
 
-public sealed record ElevationResult(bool Ok, bool Cancelled, string Detail);
+/// <summary>
+/// 提权结果。ResultLost 表示"子进程没有给出可信退出码"（超时被结束、异常退出等），
+/// 这时调用方必须去读实际配置，而不是假定成功或失败。
+/// </summary>
+public sealed record ElevationResult(bool Ok, bool Cancelled, bool ResultLost, string Detail);
+
+public interface IElevationRunner
+{
+    ElevationResult Run(string wallpaperPath);
+}
 
 /// <summary>
-/// 只在「确实需要写受保护的 VoidVolker 配置」时，通过 UAC 拉起一次提权子进程。
-/// 用户拒绝授权返回 Cancelled，调用方据此保持原配置与壁纸不变。
+/// 通过 UAC 拉起一次提权子进程，只传一个裁切图路径。
+/// 不传 --config-root、不传目标路径、不写结果文件；结果只认退出码。
 /// </summary>
-internal static class ElevationClient
+internal sealed class ElevationClient : IElevationRunner
 {
     private const int ErrorCancelled = 1223;
+    private const int TimeoutMilliseconds = 120_000;
 
-    public static ElevationResult Write(ConfigContext context, string targetPath, string expectedContent, string newContent)
+    public ElevationResult Run(string wallpaperPath)
     {
-        string directory = Path.Combine(Path.GetTempPath(), "DualLockScreen-" + Guid.NewGuid().ToString("N"));
-        string planPath = Path.Combine(directory, "plan.json");
-        string resultPath = Path.Combine(directory, "result.json");
+        string? executable = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(executable))
+        {
+            return new ElevationResult(false, false, false, "无法定位当前可执行文件，未发起提权。");
+        }
 
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable,
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden,
+        };
+        startInfo.ArgumentList.Add(ElevatedConfigWriter.Argument);
+        startInfo.ArgumentList.Add(wallpaperPath);
+
+        Process? process;
         try
         {
-            Directory.CreateDirectory(directory);
-
-            var plan = new JsonObject
-            {
-                ["target"] = targetPath,
-                ["expectedContent"] = expectedContent,
-                ["newContent"] = newContent,
-                ["resultPath"] = resultPath,
-            };
-            File.WriteAllText(planPath, plan.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
-
-            string? executable = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(executable))
-            {
-                return new ElevationResult(false, false, "无法定位当前可执行文件，未发起提权。");
-            }
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = executable,
-                UseShellExecute = true,
-                Verb = "runas",
-                WindowStyle = ProcessWindowStyle.Hidden,
-            };
-            startInfo.ArgumentList.Add(ElevatedConfigWriter.Argument);
-            startInfo.ArgumentList.Add(planPath);
-            if (context.IsTemporary)
-            {
-                startInfo.ArgumentList.Add("--config-root");
-                startInfo.ArgumentList.Add(context.RootOverride!);
-            }
-
-            Process? process;
-            try
-            {
-                process = Process.Start(startInfo);
-            }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
-            {
-                return new ElevationResult(false, true, "用户拒绝了管理员授权");
-            }
-
-            if (process is null)
-            {
-                return new ElevationResult(false, false, "无法启动提权进程。");
-            }
-
-            using (process)
-            {
-                if (!process.WaitForExit(120_000))
-                {
-                    try
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                    catch
-                    {
-                        // 忽略：超时已经是失败结论。
-                    }
-                    return new ElevationResult(false, false, "提权进程超时未返回。");
-                }
-
-                if (!File.Exists(resultPath))
-                {
-                    return new ElevationResult(false, false, $"提权进程未返回结果（退出码 {process.ExitCode}）。");
-                }
-
-                JsonObject? result = JsonNode.Parse(File.ReadAllText(resultPath)) as JsonObject;
-                bool ok = result?["ok"]?.GetValue<bool>() == true;
-                string detail = result?["detail"]?.GetValue<string>() ?? string.Empty;
-                return new ElevationResult(ok, false, detail);
-            }
+            process = Process.Start(startInfo);
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
+        {
+            return new ElevationResult(false, true, false, "用户拒绝了管理员授权");
         }
         catch (Exception ex)
         {
-            return new ElevationResult(false, false, "提权写入异常：" + ex.Message);
+            return new ElevationResult(false, false, false, "无法启动提权进程：" + ex.Message);
         }
-        finally
+
+        if (process is null)
         {
-            try
+            return new ElevationResult(false, false, false, "无法启动提权进程。");
+        }
+
+        using (process)
+        {
+            if (!process.WaitForExit(TimeoutMilliseconds))
             {
-                if (Directory.Exists(directory))
+                try
                 {
-                    Directory.Delete(directory, recursive: true);
+                    process.Kill(entireProcessTree: true);
                 }
+                catch
+                {
+                    // 超时已经是失败结论，杀不掉也不影响后续按实际配置判断。
+                }
+                return new ElevationResult(false, false, true, "提权子进程超时未返回，结果未知");
             }
-            catch
-            {
-                // 临时目录清理失败不影响结果。
-            }
+
+            return MapExitCode(process.ExitCode);
         }
     }
+
+    private static ElevationResult MapExitCode(int exitCode) => exitCode switch
+    {
+        ElevatedConfigWriter.ExitOk => new ElevationResult(true, false, false, string.Empty),
+        ElevatedConfigWriter.ExitRejectedRequest => new ElevationResult(false, false, false, "提权端拒绝了写入请求（裁切图路径不在允许范围）"),
+        ElevatedConfigWriter.ExitConfigInvalid => new ElevationResult(false, false, false, "提权端未能读取或解析 VoidVolker 配置"),
+        ElevatedConfigWriter.ExitWriteFailedRestored => new ElevationResult(false, false, false, "提权端写入失败，已恢复原配置"),
+        ElevatedConfigWriter.ExitWriteFailedNotRestored => new ElevationResult(false, false, false, "提权端写入失败且未能恢复原配置"),
+        ElevatedConfigWriter.ExitRejectedConfigRoot => new ElevationResult(false, false, false, "提权端拒绝了测试目录参数"),
+        _ => new ElevationResult(false, false, true, $"提权子进程异常退出（退出码 {exitCode}），结果未知"),
+    };
 }
