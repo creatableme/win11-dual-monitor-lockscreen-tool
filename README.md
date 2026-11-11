@@ -50,7 +50,8 @@ dotnet run --project src/DualLockScreen.Gui
 - 这个路径还必须通过校验：绝对路径、位于固定输出目录 `%LOCALAPPDATA%\DualLockScreen\fitted\` 内、扩展名 `.png`、文件存在、PNG 签名正确。任何一条不满足都在写入之前返回拒绝。
 - 提权端自己读取当前配置，只改 `wallpaper` 与 `wallpaperMode`，其余字段（`screens`、`locale`、未知字段）原样保留；写入后读回校验，失败立即恢复原文。
 - 结果只通过**退出码**返回（0 成功、2 请求被拒、3 配置无效、4 写入失败已恢复、5 写入失败且恢复失败、9 拒绝测试目录）。普通进程随后读回实际配置核对——所以"子进程写了但结果丢失"不会被误判。
-- 用户拒绝 UAC（错误码 1223）时整体取消：Microzello 配置已回滚、壁纸保持原样，界面明确提示「已取消：没有获得管理员授权」。
+- 用户拒绝 UAC（错误码 1223）时整体取消并回滚 Microzello；提示语按**实际恢复结果**给出：只有两份配置都回到应用前的内容才说"已恢复"，回滚失败时改为"恢复未完成"并逐条列出未恢复的文件。
+- 超时后会尝试终止子进程，并再等 5 秒确认是否结束。**只有确认已结束**才按"结果未知"回滚；确认不了时视为"可能仍在运行"——此时不删除裁切图（子进程可能马上引用它）、不改写 VoidVolker 配置，界面标注该配置"状态待确认，未做回滚"。
 - 测试目录（`--config-root`）走的是独立的普通权限路径，永远不进入提权入口。
 
 ### 主屏的限制
@@ -65,7 +66,7 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
   --config-root .\work\apply-check --result .\work\apply-check.json
 ~~~
 
-`--apply-check` 只在 `--config-root` 指定的临时目录里读写，覆盖 14 项检查：
+`--apply-check` 只在 `--config-root` 指定的临时目录里读写，覆盖 16 项检查：
 
 1. 确认框取消时两份配置一字未改；
 2. 应用成功并生成副屏裁切图（尺寸等于副屏分辨率）；
@@ -80,7 +81,9 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
 11. 提权入口拒绝非 PNG、缺失文件与伪造 PNG 签名；
 12. 提权端更新只改 `wallpaper` 与 `wallpaperMode`，其余字段逐字段比对不变；
 13. **子进程结果丢失但配置已写入**：主进程读回两份配置，判定为已生效并给出提醒；
-14. **子进程结果丢失且未写入**：判定失败，Microzello 回滚、VoidVolker 保持原样。
+14. **子进程结果丢失且未写入**：判定失败，Microzello 回滚、VoidVolker 保持原样；
+15. **拒绝授权且回滚失败**：取消提示不再声称"保持不变"，而是列出未恢复的 Microzello 配置，并确认它确实还指向新图；
+16. **超时未确认结束**：不删除可能被引用的裁切图、标注 VoidVolker 状态待确认；模拟子进程稍后完成写入后，配置指向的图片必须仍然存在。
 
 `--screenshot <文件>` 启动后自动截图；`--demo-paths` 把界面上的用户目录显示成虚构路径（只影响显示，不改变写入目标），用于对外截图。`samples\sample-wallpaper-16x9.png` 是脚本生成的 3840 × 2160 示例图，不含个人素材。
 

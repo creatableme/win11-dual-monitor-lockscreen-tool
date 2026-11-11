@@ -372,6 +372,79 @@ internal static class ApplyCheckCommand
                 ["notRestored"] = new JsonArray(lostMissingOutcome.NotRestored.Select(x => (JsonNode)x).ToArray()),
             });
 
+        // 10. 拒绝授权：提示语必须跟着实际恢复结果走（成功说已恢复，失败说恢复未完成并点名）
+        string microBeforeCancel = JsonConfigDocument.ReadRaw(microPath) ?? string.Empty;
+
+        var plainCancelService = new ApplyService(context, new PlainCancelRunner(), _ => true);
+        ApplyOutcome cancelClean = plainCancelService.Apply(planA, _ => true);
+        bool cleanClaim = cancelClean.Cancelled
+                          && cancelClean.NotRestored.Count == 0
+                          && cancelClean.NeedsManualCheck.Count == 0
+                          && cancelClean.Summary.Contains("已恢复到应用前", StringComparison.Ordinal);
+
+        ApplyOutcome cancelLocked;
+        bool microStillApplied;
+        try
+        {
+            var cancelService = new ApplyService(context, new CancelAfterLockingMicroRunner(microPath), _ => true);
+            cancelLocked = cancelService.Apply(planA, _ => true);
+            microStillApplied = MicrozelloConfig.Verify(microPath, secondary, planA.SourceImagePath, out _);
+        }
+        finally
+        {
+            File.SetAttributes(microPath, FileAttributes.Normal);
+            ConfigFiles.TryRestore(microPath, microBeforeCancel, out _);
+        }
+
+        bool namedNotRestored = cancelLocked.NotRestored.Any(p => p.Contains(microPath, StringComparison.OrdinalIgnoreCase));
+        bool noFalseClaim = !cancelLocked.Summary.Contains("保持不变", StringComparison.Ordinal)
+                            && cancelLocked.Summary.Contains("恢复未完成", StringComparison.Ordinal);
+        Add("拒绝授权时按实际恢复结果给结论（成功/失败两条）",
+            cleanClaim && cancelLocked.Cancelled && namedNotRestored && noFalseClaim && microStillApplied,
+            $"恢复成功时称已恢复={(cleanClaim ? "是" : "否")}；"
+            + $"恢复失败时点名未恢复={(namedNotRestored ? "是" : "否")}，不再声称保持不变={(noFalseClaim ? "是" : "否")}，"
+            + $"Microzello 实际仍指向新图={(microStillApplied ? "是" : "否")}",
+            new JsonObject
+            {
+                ["cleanSummary"] = cancelClean.Summary,
+                ["cleanNotRestored"] = new JsonArray(cancelClean.NotRestored.Select(x => (JsonNode)x).ToArray()),
+                ["failedSummary"] = cancelLocked.Summary,
+                ["failedNotRestored"] = new JsonArray(cancelLocked.NotRestored.Select(x => (JsonNode)x).ToArray()),
+            });
+
+        // 11. 超时且未能确认结束：保留可能被引用的裁切图，标注状态待确认；子进程稍后写入后图片必须仍在
+        string imageCPath = Path.Combine(Path.GetFullPath(options.ConfigRoot), "image-c.png");
+        CreateTestImage(imageCPath, "IMAGE C", Color.FromArgb(24, 58, 118), Color.FromArgb(142, 92, 24));
+        ApplyPlan? planC = service.BuildPlan(imageCPath, secondary);
+        if (planC is null)
+        {
+            return Finish(false, "无法生成第三张测试图片。");
+        }
+
+        var timeoutService = new ApplyService(context, new TimeoutThenWriteRunner(context, 700), _ => true);
+        ApplyOutcome timeoutOutcome = timeoutService.Apply(planC, _ => true);
+        bool keptImage = File.Exists(planC.FittedPath);
+        bool flaggedUnconfirmed = !timeoutOutcome.Success && !timeoutOutcome.Cancelled
+                                  && timeoutOutcome.NeedsManualCheck.Any(p => p.Contains(voidPath, StringComparison.OrdinalIgnoreCase))
+                                  && timeoutOutcome.Summary.Contains("待确认", StringComparison.Ordinal);
+
+        Thread.Sleep(1500);
+        bool lateWriteLanded = VoidVolkerConfig.Verify(voidPath, planC.FittedPath, out _);
+        bool referencedImageExists = File.Exists(planC.FittedPath);
+
+        Add("超时未确认结束时保留裁切图并标注状态待确认",
+            keptImage && flaggedUnconfirmed && lateWriteLanded && referencedImageExists,
+            $"未删图={(keptImage ? "是" : "否")}，标注待确认={(flaggedUnconfirmed ? "是" : "否")}，"
+            + $"子进程迟到写入={(lateWriteLanded ? "已生效" : "未生效")}，被引用图片存在={(referencedImageExists ? "是" : "否")}",
+            new JsonObject
+            {
+                ["summary"] = timeoutOutcome.Summary,
+                ["needsManualCheck"] = new JsonArray(timeoutOutcome.NeedsManualCheck.Select(x => (JsonNode)x).ToArray()),
+                ["fittedKept"] = keptImage,
+                ["lateWriteLanded"] = lateWriteLanded,
+                ["referencedImageExists"] = referencedImageExists,
+            });
+
         bool allPassed = checks.All(c => (c as JsonObject)?["pass"]?.GetValue<bool>() == true);
         return Finish(allPassed, allPassed ? "全部检查通过" : "存在未通过的检查");
     }
@@ -396,7 +469,54 @@ internal static class ApplyCheckCommand
                 JsonConfigDocument.WriteAtomic(_context.VoidVolkerConfigPath, VoidVolkerConfig.Compose(raw, wallpaperPath));
             }
 
-            return new ElevationResult(false, false, true, "模拟：提权子进程结果丢失");
+            return new ElevationResult(false, false, true, false, "模拟：提权子进程结果丢失");
+        }
+    }
+
+    /// <summary>模拟"用户直接拒绝授权"，没有任何副作用。</summary>
+    private sealed class PlainCancelRunner : IElevationRunner
+    {
+        public ElevationResult Run(string wallpaperPath) =>
+            new(false, true, false, false, "模拟：用户拒绝了管理员授权");
+    }
+
+    /// <summary>模拟"用户拒绝授权时 Microzello 配置恰好不可写"，让回滚必然失败。</summary>
+    private sealed class CancelAfterLockingMicroRunner : IElevationRunner
+    {
+        private readonly string _microPath;
+
+        public CancelAfterLockingMicroRunner(string microPath) => _microPath = microPath;
+
+        public ElevationResult Run(string wallpaperPath)
+        {
+            File.SetAttributes(_microPath, File.GetAttributes(_microPath) | FileAttributes.ReadOnly);
+            return new ElevationResult(false, true, false, false, "模拟：用户拒绝了管理员授权");
+        }
+    }
+
+    /// <summary>模拟"超时且未能终止"：立即返回状态未知，稍后才真正提交配置。</summary>
+    private sealed class TimeoutThenWriteRunner : IElevationRunner
+    {
+        private readonly ConfigContext _context;
+        private readonly int _delayMs;
+
+        public TimeoutThenWriteRunner(ConfigContext context, int delayMs)
+        {
+            _context = context;
+            _delayMs = delayMs;
+        }
+
+        public ElevationResult Run(string wallpaperPath)
+        {
+            string path = _context.VoidVolkerConfigPath;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(_delayMs).ConfigureAwait(false);
+                string raw = JsonConfigDocument.ReadRaw(path) ?? string.Empty;
+                JsonConfigDocument.WriteAtomic(path, VoidVolkerConfig.Compose(raw, wallpaperPath));
+            });
+
+            return new ElevationResult(false, false, true, true, "模拟：超时且未能确认结束");
         }
     }
 
@@ -404,20 +524,19 @@ internal static class ApplyCheckCommand
         string.Equals(JsonConfigDocument.ReadRaw(path) ?? string.Empty, expected, StringComparison.Ordinal);
 
     /// <summary>在临时目录生成第二张测试图（内容与示例图不同，用于验证"换图不覆盖"）。</summary>
-    private static void CreateImageB(string path)
+    private static void CreateImageB(string path) =>
+        CreateTestImage(path, "IMAGE B", Color.FromArgb(122, 44, 18), Color.FromArgb(16, 82, 64));
+
+    private static void CreateTestImage(string path, string label, Color from, Color to)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var bitmap = new Bitmap(1920, 1080);
         using (var graphics = Graphics.FromImage(bitmap))
         {
-            using var brush = new LinearGradientBrush(
-                new Rectangle(0, 0, 1920, 1080),
-                Color.FromArgb(122, 44, 18),
-                Color.FromArgb(16, 82, 64),
-                35f);
+            using var brush = new LinearGradientBrush(new Rectangle(0, 0, 1920, 1080), from, to, 35f);
             graphics.FillRectangle(brush, 0, 0, 1920, 1080);
             using var font = new Font("Segoe UI", 120, FontStyle.Bold, GraphicsUnit.Pixel);
-            graphics.DrawString("IMAGE B", font, Brushes.WhiteSmoke, 140, 440);
+            graphics.DrawString(label, font, Brushes.WhiteSmoke, 140, 440);
         }
         bitmap.Save(path, ImageFormat.Png);
     }

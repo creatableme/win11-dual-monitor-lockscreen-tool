@@ -214,12 +214,23 @@ public sealed class ApplyService
 
             if (elevation.Cancelled)
             {
+                // UAC 被拒时子进程根本没起来，裁切图可以安全清理；
+                // 但 Microzello 已经写过，是否"保持不变"取决于回滚是否真的成功。
                 RestoreToOriginal(microPath, microRaw, notRestored, needsManual);
                 DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
+
+                bool fullyRestored = notRestored.Count == 0 && needsManual.Count == 0;
+                if (!fullyRestored)
+                {
+                    steps.Add("Microzello 配置未能恢复，详见未恢复/待确认列表。");
+                }
+
                 return new ApplyOutcome
                 {
                     Cancelled = true,
-                    Summary = "已取消：没有获得管理员授权，原配置与原壁纸保持不变。",
+                    Summary = fullyRestored
+                        ? "已取消：没有获得管理员授权，两处配置已恢复到应用前的内容。"
+                        : "已取消：没有获得管理员授权，但恢复未完成，请按下列文件手动检查。",
                     Steps = steps,
                     NotRestored = notRestored,
                     NeedsManualCheck = needsManual,
@@ -257,6 +268,10 @@ public sealed class ApplyService
             {
                 warnings.Add("提权子进程没有返回可信结果，但读回两份配置均已生效。");
             }
+            if (elevation is { MayStillBeRunning: true })
+            {
+                warnings.Add("提权子进程超时且未能确认结束；配置已读回生效，但后台可能仍有残留进程。");
+            }
 
             if (ProcessIsRunning("LockScreenWallpaper"))
             {
@@ -278,11 +293,25 @@ public sealed class ApplyService
             };
         }
 
-        // 6) 没达到预期：两份配置都恢复原文，并逐条说明结果。
+        // 6) 没达到预期：按实际配置恢复，并逐条说明结果。
+        bool childMayStillRun = elevation?.MayStillBeRunning == true;
         string reason = BuildFailureReason(elevation, inProcessError, microOk, voidOk);
+
         RestoreToOriginal(microPath, microRaw, notRestored, needsManual);
-        RestoreToOriginal(voidPath, voidRaw, notRestored, needsManual);
-        DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
+
+        if (childMayStillRun)
+        {
+            // 子进程可能仍在运行：它随时可能提交 VoidVolker 配置并引用这张裁切图，
+            // 所以既不回滚该配置（会与子进程写入打架），也不删除裁切图。
+            needsManual.Add($"{voidPath}（提权子进程可能仍在运行，状态待确认，未做回滚）");
+            warnings.Add("裁切图已保留未删除：提权子进程可能仍在运行并引用它。");
+            steps.Add("已保留裁切图，等待确认提权进程是否结束。");
+        }
+        else
+        {
+            RestoreToOriginal(voidPath, voidRaw, notRestored, needsManual);
+            DeleteUnreferencedFitted(plan.FittedPath, microPath, voidPath);
+        }
 
         if (notRestored.Count == 0 && needsManual.Count == 0)
         {
@@ -296,7 +325,11 @@ public sealed class ApplyService
     {
         if (elevation is { Cancelled: true })
         {
-            return "已取消：没有获得管理员授权，原配置与原壁纸保持不变。";
+            return "已取消：没有获得管理员授权。";
+        }
+        if (elevation is { MayStillBeRunning: true })
+        {
+            return "提权子进程超时且未能确认结束，VoidVolker 配置状态待确认，未做完整回滚。";
         }
         if (!microOk)
         {

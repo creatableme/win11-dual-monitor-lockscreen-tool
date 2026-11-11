@@ -816,8 +816,21 @@ public sealed class MainForm : Form
 
         if (outcome.Cancelled)
         {
-            SetStatus(outcome.Summary, StatusTone.Warning);
-            MessageBox.Show(this, outcome.Summary, "已取消", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
+            SetStatus(outcome.Summary, needsAttention ? StatusTone.Warning : StatusTone.Idle);
+
+            string body = outcome.Summary;
+            if (outcome.NotRestored.Count > 0)
+            {
+                body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+            }
+            if (outcome.NeedsManualCheck.Count > 0)
+            {
+                body += "\n\n以下配置状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
+            }
+
+            MessageBox.Show(this, body, needsAttention ? "已取消，但有未恢复的配置" : "已取消",
+                MessageBoxButtons.OK, needsAttention ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             return;
         }
 
