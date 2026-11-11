@@ -53,7 +53,6 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _windowGuard = new() { Interval = 180 };
     private bool _adjustingWindow;
     private bool _wasMaximized;
-    private bool _syncingPreview;
     private long _guardNotBefore;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
@@ -126,6 +125,26 @@ public sealed class MainForm : Form
         }
 
         return Environment.TickCount64 < _guardNotBefore;
+    }
+
+    /// <summary>
+    /// 把一次「停稳布局」排到当前消息之后。最大化和初次显示都是单次状态变化，
+    /// 直接用一次延迟消息就够了，不必等窗口防抖计时器，也不会变成每次 Resize 都重排。
+    /// </summary>
+    private void QueueSettledLayout()
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        BeginInvoke(new Action(() =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+            {
+                ApplySettledLayout();
+            }
+        }));
     }
 
     /// <summary>
@@ -247,7 +266,14 @@ public sealed class MainForm : Form
 
         if (WindowState == FormWindowState.Maximized)
         {
-            _wasMaximized = true;
+            if (!_wasMaximized)
+            {
+                _wasMaximized = true;
+                // 最大化只发生一次 Resize，必须在这里排一次预览排版；
+                // 交给防抖计时器要等 180ms，画面会先停在基准高度再跳一下。
+                QueueSettledLayout();
+            }
+
             return;
         }
 
@@ -312,9 +338,8 @@ public sealed class MainForm : Form
     {
         base.OnShown(e);
 
-        // 首次显示时窗口已按当前 DPI 缩放，可能超出工作区：先直接校正，再补一次。
+        // 首次显示时窗口已按当前 DPI 缩放，可能超出工作区：先直接校正。
         ClampIfSettled();
-        BeginInvoke(new Action(ClampIfSettled));
         RefreshDisplays();
         UpdateComponentStatus();
 
@@ -326,6 +351,11 @@ public sealed class MainForm : Form
         {
             SetStatus("先选择一张壁纸原图，再查看双屏预览。也可以把图片直接拖进窗口。");
         }
+
+        // 首次显示没有 Resize 可用：这里主动排一次，让预览从基准高度撑到窗口高度；
+        // 再补一拍，等窗口最终落位、滚动条出现后复核。
+        ApplySettledLayout();
+        BeginInvoke(new Action(ApplySettledLayout));
 
         if (!string.IsNullOrWhiteSpace(_options.ScreenshotPath))
         {
@@ -383,17 +413,14 @@ public sealed class MainForm : Form
 
         Controls.Add(_scroll);
         Controls.Add(_statusBar);
-
-        SyncPreviewHeight();
     }
 
     /// <summary>
-    /// 内容按自身高度排布：宽度跟随窗口（不低于最小宽度），高度取"内容高度"与"视口高度"的较大值。
-    /// 窗口小于内容时由滚动容器出滚动条，控件不会被压扁、文字不会被裁掉。
-    /// </summary>
-    /// <summary>
-    /// 停稳后一次性做完「窗口落位 + 预览高度同步」：整棵树挂起布局，改完再恢复，
-    /// 只产生一次排版，避免中间态被画到屏幕上。
+    /// 停稳后一次性做完「窗口落位 + 预览高度同步」。
+    /// 改预览高度会让 AutoSize 容器重新测量子控件，走一次正常的布局级联；
+    /// 不能把整棵树挂起——挂起期间 AutoSize 不会重新测量，预览会被父容器按旧高度裁掉。
+    /// 只由状态变化（最大化 / 还原 / 拖边结束 / 跨屏缩放 / 初次显示）触发，
+    /// 不挂在 Resize 上，避免退回每次缩放都重排的旧逻辑。
     /// </summary>
     private void ApplySettledLayout()
     {
@@ -402,18 +429,8 @@ public sealed class MainForm : Form
             return;
         }
 
-        SuspendLayout();
-        SuspendTree(this);
-        try
-        {
-            ClampIfSettled();
-            SyncPreviewHeightCore();
-        }
-        finally
-        {
-            ResumeTree(this);
-            ResumeLayout(true);
-        }
+        ClampIfSettled();
+        SyncPreviewHeightCore();
     }
 
     /// <summary>
@@ -421,36 +438,6 @@ public sealed class MainForm : Form
     /// 这时由滚动容器出滚动条——内容不会被压缩或裁切。
     /// 内容高度交给 TableLayoutPanel(Dock=Top + AutoSize) 自己算，避免手工测量的偏差。
     /// </summary>
-    private void SyncPreviewHeight()
-    {
-        if (_scroll is null || _content is null || _content.IsDisposed)
-        {
-            return;
-        }
-
-        // 改预览高度会让内容重新布局，布局又可能再次触发 Resize：
-        // 这里既防重入，也避免在拖动 / 跨屏缩放期间反复排版（实测这是卡顿的唯一大头）。
-        if (_syncingPreview)
-        {
-            return;
-        }
-
-        if (_adjustingWindow || IsWindowBusy())
-        {
-            return;
-        }
-
-        _syncingPreview = true;
-        try
-        {
-            SyncPreviewHeightCore();
-        }
-        finally
-        {
-            _syncingPreview = false;
-        }
-    }
-
     private void SyncPreviewHeightCore()
     {
         double scale = DeviceDpi / 96.0;
