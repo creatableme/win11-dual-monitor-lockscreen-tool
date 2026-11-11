@@ -38,7 +38,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-portable.ps1
 产物写到仓库同级的 `dist\`：`DualLockScreen-<版本>-win-x64-portable.zip` 与同名 `.sha256.txt`。
 ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（自包含单文件，win-x64）、`快速上手.txt`、
 `示例壁纸-16x9.png`、`LICENSE.txt`。`快速上手.txt` 的源文件是 [`docs/quickstart-zh.txt`](docs/quickstart-zh.txt)，
-里面列出两个上游组件的官方入口、安装后如何确认就绪，以及主屏仍需在 Windows 设置里选同一张图的说明。
+里面列出两个上游组件的官方入口、安装后如何确认就绪，以及主屏锁屏图如何随应用自动切换、失败时如何手动兜底。
 
 ### 界面做了什么
 
@@ -52,7 +52,8 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 - 「应用」会：
   1. 以副屏分辨率生成裁切副本，输出到 `%LOCALAPPDATA%\DualLockScreen\fitted\`，文件名带原图指纹（`fitted-<设备>-<宽>x<高>-<原图 SHA-256 前 8 位>.png`）。换图一定落到新文件，上一张仍被配置引用的裁切图不会被覆盖；同一张图重复应用则复用同一文件。
   2. 把原图路径写入 Microzello 的 `%APPDATA%\LockScreenWallpaper\settings.json`（`DefaultImagePath` 与 `PerMonitorImages[设备名]`，该程序自己裁切）；
-  3. 把裁切副本路径写入 VoidVolker 的 `%ProgramData%\VoidVolker\LockScreen\settings.json`（`wallpaper` 加 `wallpaperMode=one`，该模式只作用于非主屏）。
+  3. 把裁切副本路径写入 VoidVolker 的 `%ProgramData%\VoidVolker\LockScreen\settings.json`（`wallpaper` 加 `wallpaperMode=one`，该模式只作用于非主屏）；
+  4. 副屏写入成功后，把主屏锁屏图设置为同一张原图（`LockScreen.SetImageFileAsync`），并读回 `LockScreen.OriginalImageFile` 核对；主屏失败不回滚已生效的副屏配置。
 - Microzello 的锁屏覆层在每次锁定时会重新读取配置（SessionLock 分支调用 `AppSettings.Load()`），换图后下次锁屏即生效，无需重启托盘程序。
 - 两份配置在**任何写入之前**就完成解析与新内容生成，解析失败不会留下半套改动。写入顺序是先 Microzello（用户目录、可回滚），再 VoidVolker（受保护）。
 - 写完后一律读回两份实际配置再下结论；失败时按实际内容回滚，并清理本次新生成、又没有任何配置引用的裁切图。**恢复失败会点名具体文件**；配置读不到、状态无法确认时单独列成"需要人工检查"。
@@ -73,9 +74,13 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 - 超时后会尝试终止子进程，并再等 5 秒确认是否结束。**只有确认已结束**才按"结果未知"回滚；确认不了时视为"可能仍在运行"——此时不删除裁切图（子进程可能马上引用它）、不改写 VoidVolker 配置，界面标注该配置"状态待确认，未做回滚"。
 - 测试目录（`--config-root`）走的是独立的普通权限路径，永远不进入提权入口。
 
-### 主屏的限制
+### 主屏锁屏图
 
-主屏锁屏图由 Windows 原生锁屏控制。Windows 里能改锁屏图的公开接口是 `Windows.System.UserProfile.LockScreen.SetImageFileAsync`，它要求进程具有 MSIX 包标识并声明 `userProfile` 能力；本工具是免安装的桌面程序，不满足这个前提。「验证主屏接口」会检查该前提并给出结论（实测返回 `APPMODEL_ERROR_NO_PACKAGE 15700`），界面随即显示「接口不可用 · 需手动设置」，并提供「打开 Windows 锁屏设置」（`ms-settings:lockscreen`）。**主屏需要手动设置**，本工具不会绕过系统限制。
+主屏锁屏图由 Windows 原生锁屏绘制。点「应用到双屏」时，工具会调用 `Windows.System.UserProfile.LockScreen.SetImageFileAsync`，把主屏也设置为同一张原图，并读回 `LockScreen.OriginalImageFile` 核对。
+
+实测 Windows 11 25H2 (build 26200)：免安装桌面进程（无 MSIX 包标识）可以直接调用；用两张不同文件名的图片做 A→B→A，按 Win+L 肉眼确认主屏确实切换。旧资料常说该接口要求 MSIX 包标识和 `userProfile` 能力，本机实测不受此限制，以实际结果为准。
+
+如果调用失败（旧系统、策略限制或图片格式不支持），副屏配置保持已应用，界面提示「副屏已应用，主屏未完成」；可以再点一次「应用到双屏」重试，或点「打开 Windows 锁屏设置」（`ms-settings:lockscreen`）手动选择同一张原图。「验证主屏接口」按钮保留，用于单独探测当前系统能否调用。
 
 ### 用临时配置验证应用流程
 

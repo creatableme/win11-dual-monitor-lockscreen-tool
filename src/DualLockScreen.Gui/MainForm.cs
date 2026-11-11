@@ -535,7 +535,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             Header = isPrimary ? "主屏" : "副屏",
             HeaderHint = isPrimary
-                ? "Windows 原生锁屏 · 需手动设置"
+                ? "Windows 原生锁屏 · 自动换图"
                 : "居中裁切副本 · 与写入的 PNG 同一套像素",
         };
 
@@ -725,10 +725,10 @@ public sealed class MainForm : Form
 
         var primaryDetail = new Label();
         TableLayoutPanel primaryRow = BuildComponentRow(new StatusDot(), "主屏锁屏图（Windows 原生）", _primaryApiBadge, primaryDetail,
-            "主屏由 Windows 锁屏界面绘制，本工具不会修改。");
+            "主屏由 Windows 锁屏界面绘制，应用时由本工具自动设置为同一张原图。");
         _primaryApiBadge.Text = "未验证";
         _primaryApiBadge.ForeColor = UiTheme.Idle;
-        primaryDetail.Text = "由系统控制，需在「设置 → 个性化 → 锁屏界面」手动设置";
+        primaryDetail.Text = "应用时自动设置为同一张原图（LockScreen API）";
 
         var primaryActions = new FlowLayoutPanel
         {
@@ -918,7 +918,7 @@ public sealed class MainForm : Form
         _voidDetail.Text = DescribeComponent(voidVolker);
         _toolTip.SetToolTip(_voidDetail, voidVolker.Stage + "\n" + _paths.Format(voidVolker.ConfigPath) + "\n" + voidVolker.Note);
 
-        _modeLabel.Text = $"{_context.ModeLabel} · 主屏需手动设置";
+        _modeLabel.Text = $"{_context.ModeLabel} · 主屏自动换图";
         _toolTip.SetToolTip(_modeLabel,
             "Microzello 配置：" + _paths.Format(_context.MicrozelloConfigPath)
             + "\nVoidVolker 配置：" + _paths.Format(_context.VoidVolkerConfigPath));
@@ -1088,6 +1088,22 @@ public sealed class MainForm : Form
         UpdateComponentStatus();
         UpdateOutputPath();
 
+        PrimarySetResult? primary = null;
+        if (outcome.Success)
+        {
+            // 副屏已写入成功，再把主屏锁屏图设成同一张原图。
+            // 主屏失败不回滚副屏：这两套配置由不同组件使用，分别报告结果。
+            UseWaitCursor = true;
+            try
+            {
+                primary = PrimaryLockScreen.SetImage(plan.SourceImagePath);
+            }
+            finally
+            {
+                UseWaitCursor = false;
+            }
+        }
+
         if (outcome.Cancelled)
         {
             bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
@@ -1110,11 +1126,41 @@ public sealed class MainForm : Form
 
         if (outcome.Success)
         {
-            SetStatus(outcome.Summary, StatusTone.Ok);
-            if (outcome.Warnings.Count > 0)
+            string summary = outcome.Summary;
+            StatusTone tone = StatusTone.Ok;
+            string? primaryWarning = null;
+
+            if (primary is { Available: true })
             {
-                MessageBox.Show(this, string.Join("\n\n", outcome.Warnings), "应用成功，但有提醒",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                summary += " 主屏锁屏图已同步。";
+                _primaryApiBadge.Text = "已同步";
+                _primaryApiBadge.ForeColor = UiTheme.Success;
+            }
+            else if (primary is { Available: false })
+            {
+                summary = "副屏已应用，但主屏锁屏图设置失败。";
+                tone = StatusTone.Warning;
+                _primaryApiBadge.Text = "设置失败";
+                _primaryApiBadge.ForeColor = UiTheme.Warning;
+                primaryWarning = primary.Message + "\n" + primary.Detail
+                    + "\n\n副屏配置已经生效；可以再点一次「应用到双屏」重试主屏，"
+                    + "或在「设置 → 个性化 → 锁屏界面」手动选择同一张原图。";
+            }
+
+            SetStatus(summary, tone);
+
+            var messages = new List<string>();
+            if (primaryWarning is not null)
+            {
+                messages.Add(primaryWarning);
+            }
+            messages.AddRange(outcome.Warnings);
+            if (messages.Count > 0)
+            {
+                MessageBox.Show(this, string.Join("\n\n", messages),
+                    primaryWarning is null ? "应用成功，但有提醒" : "副屏已应用，主屏未完成",
+                    MessageBoxButtons.OK,
+                    primaryWarning is null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             }
         }
         else

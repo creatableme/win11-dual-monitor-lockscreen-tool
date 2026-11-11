@@ -34,7 +34,7 @@ internal sealed class ConfirmDialog : Form
 
         var title = new Label
         {
-            Text = "即将写入以下配置",
+            Text = "即将应用以下设置",
             Font = UiTheme.CardHeader,
             ForeColor = UiTheme.Text,
             AutoSize = true,
@@ -55,6 +55,7 @@ internal sealed class ConfirmDialog : Form
 
         AddRow(rows, "原图", paths.Format(plan.SourceImagePath));
         AddRow(rows, "原图尺寸", $"{plan.SourceWidth} × {plan.SourceHeight} · {AspectText.Format(plan.SourceWidth, plan.SourceHeight)}");
+        AddRow(rows, "主屏", "Windows 锁屏图 ← 同一张原图（自动设置）");
         AddRow(rows, "副屏", $"{plan.Secondary.Title} · {plan.Secondary.Summary} · {plan.Secondary.ConfigKey}");
         AddRow(rows, "副屏裁切图", paths.Format(plan.FittedPath));
         AddRow(rows, "Microzello", paths.Format(plan.MicrozelloConfigPath));
@@ -80,7 +81,7 @@ internal sealed class ConfirmDialog : Form
             Text =
                 "· 写入前会读取并保存两份配置原文；任一步失败自动回滚，原配置保持可用。" + Environment.NewLine +
                 "· 取消本对话框不会写入任何文件。" + Environment.NewLine +
-                "· 主屏锁屏图由 Windows 原生锁屏控制，本工具不会修改（需手动设置）。" + Environment.NewLine +
+                "· 主屏锁屏图会通过 Windows LockScreen 接口自动设置为同一张原图；若主屏设置失败，副屏配置保持已应用。" + Environment.NewLine +
                 "· Microzello 使用原图（由它自己裁切），VoidVolker 使用裁切副本（避免等比缩放黑边）。" + Environment.NewLine +
                 "· VoidVolker 配置在 ProgramData 下，写入时可能弹出管理员授权；拒绝授权则整体取消，原配置与原壁纸不变。" +
                 (temporaryConfig ? Environment.NewLine + "· 当前为临时测试配置目录，不会影响系统真实配置。" : string.Empty),
