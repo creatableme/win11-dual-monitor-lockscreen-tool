@@ -36,6 +36,10 @@ internal sealed class ScreenPreview : Control
     [DefaultValue("")]
     public string Badge { get; set; } = string.Empty;
 
+    /// <summary>没有检测到显示器时显示的文案（区分主屏 / 副屏）。</summary>
+    [DefaultValue("未检测到显示器")]
+    public string MissingText { get; set; } = "未检测到显示器";
+
     public void SetContent(Image? source, Image? fitted)
     {
         _source = source;
@@ -98,7 +102,8 @@ internal sealed class ScreenPreview : Control
         {
             using var emptyBrush = new SolidBrush(Color.FromArgb(243, 244, 246));
             g.FillRectangle(emptyBrush, screen);
-            TextRenderer.DrawText(g, EmptyText, Font, screen, UiTheme.Muted,
+            string placeholder = _display is null ? MissingText : EmptyText;
+            TextRenderer.DrawText(g, placeholder, Font, screen, UiTheme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
         }
         else if (_fitted is not null)

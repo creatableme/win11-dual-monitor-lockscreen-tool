@@ -522,7 +522,8 @@ public sealed class MainForm : Form
         preview.Height = 210;
         preview.Margin = new Padding(0, 0, 0, 8);
         preview.Badge = isPrimary ? "原图 · 居中填充" : "裁切副本 · 铺满";
-        preview.EmptyText = isPrimary ? "未选择壁纸" : "未检测到副屏";
+        preview.EmptyText = "未选择壁纸";
+        preview.MissingText = isPrimary ? "未检测到显示器" : "未检测到副屏";
 
         Label info = isPrimary ? _primaryInfo : _secondaryInfo;
         info.AutoSize = true;

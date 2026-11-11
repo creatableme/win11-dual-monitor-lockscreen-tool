@@ -27,6 +27,19 @@ dotnet run --project src/DualLockScreen.Gui
 
 也可以直接运行 `src/DualLockScreen.Gui/bin/Release/net10.0-windows/DualLockScreen.exe`。
 
+### 便携 ZIP（自带 .NET 运行时）
+
+不需要装 .NET，解压即用：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-portable.ps1
+```
+
+产物写到仓库同级的 `dist\`：`DualLockScreen-<版本>-win-x64-portable.zip` 与同名 `.sha256.txt`。
+ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（自包含单文件，win-x64）、`快速上手.txt`、
+`示例壁纸-16x9.png`、`LICENSE.txt`。`快速上手.txt` 的源文件是 [`docs/quickstart-zh.txt`](docs/quickstart-zh.txt)，
+里面列出两个上游组件的官方入口、安装后如何确认就绪，以及主屏仍需在 Windows 设置里选同一张图的说明。
+
 ### 界面做了什么
 
 - 按物理像素读取主屏与副屏（PerMonitorV2），显示各自的设备名、分辨率和比例，例如 16∶10 的 2560 × 1600。

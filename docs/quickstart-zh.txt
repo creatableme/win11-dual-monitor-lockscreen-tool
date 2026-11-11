@@ -1,0 +1,73 @@
+双屏锁屏壁纸（DualLockScreen）快速上手
+版本 0.1.0 · Windows 11 x64 · 免安装便携版
+
+────────────────────────────────────────────
+一、这个工具做什么
+
+一张 16:9 原图，同时用于主屏和扩展副屏的锁屏画面。
+- 副屏：按副屏分辨率居中裁切后铺满，不留黑边。刚锁屏时的时钟画面、以及按下空格呼出
+  密码框后的画面，两处都用这张裁切图。
+- 主屏：由 Windows 原生锁屏负责，需要在系统设置里手动选同一张图（见第三节）。
+
+二、三步上手
+
+1) 把整个文件夹解压到任意目录，例如 D:\Tools\DualLockScreen。
+2) 双击 DualLockScreen.exe。已自带 .NET 运行时，不需要另外安装 .NET。
+3) 点「选择图片…」挑一张壁纸 → 下方出现主屏 / 副屏双屏预览 → 点「应用到双屏」。
+   首次应用会弹出一次管理员授权（VoidVolker 的配置在 ProgramData 下，普通权限写不进去）。
+   在授权框点「否」＝整体取消，两份配置和壁纸都保持原样。
+4) 点「锁屏测试」或直接按 Win+L，确认两屏效果。
+
+界面右侧的「组件状态」会显示两个上游组件是否就绪；若还没装，见第四节。
+
+三、主屏锁屏图仍需在 Windows 设置里手动选
+
+Windows 没有给桌面程序公开的「改主屏锁屏图」接口：官方接口
+Windows.System.UserProfile.LockScreen.SetImageFileAsync 要求程序具有 MSIX 包标识和
+userProfile 能力，本工具是免安装的普通桌面程序，不满足这个前提。
+所以：点「验证主屏接口」会给出结论，并提示你
+「设置 → 个性化 → 锁屏界面 → 背景选图片 → 选择与副屏相同的原图」。
+本工具不会绕过系统限制。
+
+四、两个上游组件（需要自行安装，本包不含）
+
+本工具只负责写配置，画面由这两个开源组件渲染：
+
+1) Microzello · win11-lockscreen-wallpaper —— 负责「刚锁屏时的时钟画面」
+   官方获取入口：https://github.com/Microzello/win11-lockscreen-wallpaper
+   配置文件：%APPDATA%\LockScreenWallpaper\settings.json
+
+2) VoidVolker · LockScreen —— 负责「按下空格呼出密码框后的画面」
+   官方获取入口：https://github.com/VoidVolker/LockScreen
+   配置文件：%ProgramData%\VoidVolker\LockScreen\settings.json
+
+安装后怎么确认已经就绪：
+- 打开本工具，看右侧「组件状态」：
+  · Microzello 时钟画面 → 显示「运行中」，且配置路径存在；
+  · VoidVolker 密码界面 → 显示「服务运行中」（Logon Service 在跑），配置路径存在。
+- 手工核对：任务管理器里能看到 LockScreenWallpaper.exe 与 LogonService.exe；
+  上面两个 settings.json 按路径存在。
+- 两个组件都就绪后再点「应用到双屏」，否则只会写一边，另一边维持原样。
+  （Microzello 在每次锁屏时会重新读取配置，换图后下次锁屏即生效，不用重启托盘程序。）
+
+五、适用范围与已知限制
+
+- 副屏效果作用于「登录之后的锁屏」。开机后、首次登录之前的那一段时钟画面不在本工具范围内。
+- 主屏锁屏图必须手动设置（原因见第三节）。
+- 目前只支持一台副屏（扩展模式）。检测到多台副屏时，本工具会先拦下并提示。
+- 只写上面两个 JSON 配置文件；不写注册表、不装服务、不改系统策略。
+  卸载＝删除本文件夹（上游组件请另行卸载）。
+- 已实测环境：Windows 11 25H2 (build 26200)，主屏 1920×1080 @100%、副屏 2560×1600 @200%。
+
+六、示例壁纸
+
+示例壁纸-16x9.png 是 3840×2160 的抽象渐变图，仅用于试用，可换成自己的图。
+16:9 原图放到 16:10 副屏上会左右各裁掉一小条，这是「铺满不留黑边」的预期结果：
+先等比放大到刚好覆盖副屏，再居中裁掉溢出部分，与 Export-FittedWallpaper.ps1 的算法一致。
+
+七、校验文件
+
+ZIP 的 SHA-256 记录在随附的 .sha256.txt 里。校验方法：
+  certutil -hashfile DualLockScreen-0.1.0-win-x64-portable.zip SHA256
+或
+  Get-FileHash .\DualLockScreen-0.1.0-win-x64-portable.zip -Algorithm SHA256
