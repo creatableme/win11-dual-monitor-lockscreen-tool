@@ -40,6 +40,18 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 `示例壁纸-16x9.png`、`LICENSE.txt`。`快速上手.txt` 的源文件是 [`docs/quickstart-zh.txt`](docs/quickstart-zh.txt)，
 里面列出两个上游组件的官方入口、安装后如何确认就绪，以及主屏锁屏图如何随应用自动切换、失败时如何手动兜底。
 
+### 离线安装包（一个 EXE，断网可装）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1
+```
+
+产物为 `dist\DualLockScreen-Setup-0.3.0-win-x64-offline.exe`。包内是主程序、按固定提交重建的
+Microzello、VoidVolker 1.0.1.993（.NET 10 重建，LogonService 取自官方 7z）以及
+.NET 10.0.15 Desktop Runtime。33 个载荷文件全部列入 `checksums.sha256`，安装前逐项校验；
+证书、服务、组件文件与当前用户启动项会记录到 `C:\ProgramData\DualLockScreen\install-state.json`，
+供失败回滚或卸载时按记录清理。细节见 [`installer/README.md`](installer/README.md)。
+
 ### 界面做了什么
 
 - 按物理像素读取主屏与副屏（PerMonitorV2），显示各自的设备名、分辨率和比例，例如 16∶10 的 2560 × 1600。
@@ -117,9 +129,12 @@ dotnet run --project src/DualLockScreen.Gui -- --apply-check `
 
 ### 第一轮范围
 
-不包含安装包、开机后首次登录前的时钟画面、多副屏，以及受系统限制的主屏自动设置。锁屏效果需要在真机上按「锁屏测试」验收。
+不包含开机后首次登录前的时钟画面、多副屏，以及受系统限制的主屏自动设置。锁屏效果需要在真机上按「锁屏测试」验收。
 
 ## 配置
+
+> 使用离线安装包时跳过本节：安装器已装入两个组件、.NET 10 运行时、证书与当前用户启动项。
+> 下面是不使用安装包时的手动配置流程。
 
 1. 在 Windows「设置 → 系统 → 显示」中选择「扩展这些显示器」，并在「个性化 → 锁屏界面」为主屏选图。
 2. 从 [VoidVolker 的发布页](https://github.com/VoidVolker/LockScreen/releases/tag/1.0.1.993) 安装对应架构的版本。该版本使用 .NET 9 Desktop Runtime。打开 LockScreen 设置，确认 Logon Service 正在运行。

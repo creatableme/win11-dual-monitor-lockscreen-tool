@@ -1,76 +1,86 @@
-# 离线安装包原型（Windows 11 x64）
+# Windows 11 x64 离线安装包
 
-一个 EXE，离线安装：
+一个 EXE，断网可装。0.3.0 起不再携带 .NET 9（已于 2026-11-10 结束支持），
+两个副屏组件都改为用 .NET 10 LTS 从固定源码构建。
 
-- 主程序 `DualLockScreen.exe`（当前提交 `a587cfb` 的自包含单文件版）
-- Microzello `LockScreenWallpaper`（固定载荷，SHA-256 `daf0a36d…`）
-- VoidVolker `Lock Screen 1.0.1.993`（官方 x64 7z 载荷，SHA-256 `41a2519d…`）
-- .NET 9 Desktop Runtime `9.0.23` x64（Microsoft 签名，SHA-256 `eefb60bd…`）
+## 包内固定内容
 
-安装包输出：
+| 内容 | 来源 / 版本 | 说明 |
+|---|---|---|
+| 主程序 | 当前仓库提交，自包含单文件 | 不依赖机器上的 .NET |
+| Microzello | 上游提交 `f00973029b9195766e02167783a4f2e4f6422ef0` | 仅把目标框架改为 `net10.0-windows` 后重建 |
+| VoidVolker | 标签 `1.0.1.993`（提交 `12e69edb…`） | `LockScreen` / `Wallpaper` / `Lib` 用 .NET 10 重建；`LogonService` 取自官方 7z（上游未公开其源码） |
+| .NET 10 Desktop Runtime | `10.0.15` x64 | Microsoft 签名；仅在本机缺少 `Microsoft.WindowsDesktop.App 10.x` 时安装 |
 
-```
-dist\DualLockScreen-Setup-0.2.0-win-x64-offline.exe
-```
+构建前会先校验官方 `LockScreen.x64.7z` 的 SHA-256
+（`41a2519d0c8b365595d13480eeb154de01af13c89686b69bbdf781addc58ae3b`），
+不匹配则拒绝解包。所有随包文件写入 `checksums.sha256`，安装器在动系统之前逐项校验，
+数量或哈希不符即中止。
+
+许可证：`licenses\Microzello-LICENSE.txt`、`licenses\VoidVolker-LICENSE.txt`、
+`THIRD-PARTY-NOTICES.txt`。安装向导的“信息”页会先展示第三方声明。
 
 ## 安装流程
 
-1. 校验 Windows 11 x64、管理员权限、载荷完整性。
-2. 如果 `Microsoft.WindowsDesktop.App 9.x` 不存在，静默安装随包的 .NET 9 Desktop Runtime。
+1. 校验 Windows 11 x64、管理员权限、`checksums.sha256`（33 个文件）。
+2. 缺少 `Microsoft.WindowsDesktop.App 10.x` 时静默安装随包的 .NET 10 Desktop Runtime。
 3. **Microzello**
-   - 已有 `C:\Program Files\LockScreenWallpaper\LockScreenWallpaper.exe` 且 Authenticode 签名有效：复用，不动配置。
-   - 否则复制固定载荷到 `C:\Program Files\LockScreenWallpaper`，生成/复用本机代码签名证书，
-     导入 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`，给 exe 重新签名并验证 `Valid`。
-   - 保留已有的 `%APPDATA%\LockScreenWallpaper\settings.json`；缺失时写最小默认配置。
-   - 通过 Explorer 以当前登录用户启动托盘程序（不继承安装器的管理员令牌）。
+   - 已有签名有效且 `runtimeconfig` 为 `net10.0` 的安装：复用，不重签、不动配置。
+   - 否则按完整路径结束旧进程，备份旧目录，复制新载荷；生成/复用本机代码签名证书，
+     导入 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`，重新签名并验证 `Valid`。
 4. **VoidVolker**
-   - 已有 `1.0.1.993` 且 `LogonService` 存在：复用，不动配置。
-   - 否则停止旧服务/进程，复制固定载荷到 `C:\Program Files\VoidVolker\LockScreen`，
-     执行 `LogonService.exe /install` 与 `/start`，设为自动启动。
-   - 保留已有的 `%ProgramData%\VoidVolker\LockScreen\settings.json`；缺失时写最小默认配置。
-5. 就绪检查：Microzello 进程/签名/配置、LogonService 运行、VoidVolker 版本/配置、主程序文件。
-6. 写报告：
-   - `C:\ProgramData\DualLockScreen\install-report.txt`
-   - `C:\ProgramData\DualLockScreen\install-report.json`
-   - `C:\ProgramData\DualLockScreen\install.log`
+   - 已有 `LogonService` 时，先核对 `PathName` 必须指向
+     `C:\Program Files\VoidVolker\LockScreen\LogonService\LogonService.exe`；
+     指向别处则中止，绝不改动别人的服务。
+   - 载荷哈希全部匹配且服务运行中：复用。
+   - 否则停止服务、按完整路径结束 `LockScreen.exe` / `Wallpaper.exe`，备份后替换，
+     必要时 `LogonService.exe /install`，设为自动并启动。
+5. **当前登录用户**
+   - 安装器是提权的，HKCU/%APPDATA% 可能不是桌面上那个人；因此用 Explorer 以交互用户启动
+     `DualLockScreen.exe --user-setup`。
+   - 该助手创建/保留 `%APPDATA%\LockScreenWallpaper\settings.json`，写
+     `HKCU\...\Run\LockScreenWallpaper`，拉起托盘进程，并把用户名、SID、配置路径、
+     启动项、进程 PID/路径写入 `user-state.json`。
+   - 提权端核对 SID、启动项目标、进程路径与属主，全部一致才算通过。
+6. 就绪检查并写报告。
 
-安装器不会删除或覆盖已有的两个组件配置；卸载只删主程序目录，不删共享组件和配置。
+安装状态记录在 `C:\ProgramData\DualLockScreen\install-state.json`：
+本次新增的证书指纹/存储区、服务名/ImagePath、组件文件清单、用户启动项。
+安装失败回滚与卸载都只按这份记录清理。
+
+## 卸载与回滚边界
+
+- 卸载只删除“本产品新建”的证书、服务和组件文件；**预存在的组件不删**，
+  避免把用户原有的 Microzello / VoidVolker 卸坏。
+- 预存在 Microzello 使用的证书标记为 `keep`，卸载时保留。
+- 两个组件的 `settings.json` 始终保留。
+- 不再 `taskkill /IM Wallpaper.exe`，也不再有“递归删除整个安装目录”的规则。
+- 安装失败时按本次备份恢复组件文件；只删除本次新建的证书（`created=true`），
+  预存在的证书/服务不动。
 
 ## 构建
 
-需要本机已安装 Inno Setup 6、.NET 10 SDK，并先在 `work\` 下准备好载荷：
+需要 Inno Setup 6 与 .NET 10 SDK。构建脚本会自动：
 
-```
-work\vendor\microzello-payload\        # LockScreenWallpaper.exe/.dll/.runtimeconfig.json
-work\vendor\voidvolker\1.0.1.993\      # 官方 7z 解包内容
-work\vendor\runtime\windowsdesktop-runtime-9.0.23-win-x64.exe
-```
-
-然后：
+1. 克隆/检出两个固定提交并校验 HEAD；
+2. 校验官方 VoidVolker 7z 的 SHA-256 后再解包；
+3. 用 .NET 10 重建 Microzello 与 VoidVolker；
+4. 组装 `work\offline-installer\payload`，生成 `checksums.sha256`；
+5. 编译 `installer\DualLockScreen.iss`，输出 `dist\DualLockScreen-Setup-0.3.0-win-x64-offline.exe`。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1
 ```
 
-脚本会重新发布主程序、校验三个载荷的 SHA/版本、编译 `installer\DualLockScreen.iss`，并在 `dist\` 生成
-安装包与 `.sha256.txt`。
+## 干净机验收清单
 
-## 干净机验收步骤
-
-1. 一台从未装过 Microzello / VoidVolker 的 Windows 11 x64 电脑，断网。
-2. 只运行 `DualLockScreen-Setup-0.2.0-win-x64-offline.exe`，按向导完成安装。
-3. 安装结束会启动主程序；选一张与示例不同的图，点一次「应用到双屏」。
-4. 确认界面显示「主屏锁屏图已同步」，右侧组件状态为「运行中」「服务运行中」。
-5. 按 Win+L：
-   - 主屏显示所选图片；
-   - 副屏时钟画面铺满；
-   - 按空格呼出密码框后，副屏仍铺满。
-6. 把 `C:\ProgramData\DualLockScreen\install-report.txt` 和结果一起留档。
-
-## 安全说明
-
-- 为了让 Microzello 的 `uiAccess="true"` 生效，安装器会创建一张**本机自签名代码签名证书**，
-  并把公钥导入 `LocalMachine\Root` 和 `LocalMachine\TrustedPublisher`。私钥不可导出。
-  这是 Microzello 官方安装方式的必要步骤；卸载主程序不会删除这张证书，因为共享组件仍在使用它。
-- .NET 9 Desktop Runtime 是机器级安装，安装器只在缺失时运行。
-- `--config-root` 的临时副屏验证模式仍然不会修改真实主屏锁屏图；与本安装包无关。
+1. 一台从未装过 Microzello / VoidVolker 的 Windows 11 x64，断网。
+2. 只运行安装包；确认向导“安装前的系统更改”页列出证书、服务、运行时、启动项。
+3. 安装完成应显示“主程序、两个副屏组件与 .NET 10 运行时已就绪”，
+   `install-report.txt` 中 `Payload: 33/33`、`Microzello: reused=False`、
+   `VoidVolker: reused=False`、`errors: (none)`。
+4. 选一张与示例不同的图，点「应用到双屏」，确认「主屏锁屏图已同步」。
+5. Win+L：主屏为新图；副屏时钟阶段铺满；按空格后密码框阶段仍铺满。
+6. 重启并登录：不手动启动任何东西，确认托盘进程存在、
+   `LogonService` 为 Running、再次 Win+L 两阶段仍正常。
+7. 留档 `install-report.txt`、`install-state.json`、`user-state.json` 与截图。

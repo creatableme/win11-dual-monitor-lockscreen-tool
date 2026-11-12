@@ -24,6 +24,12 @@ internal static class Program
             return ElevatedConfigWriter.Run(options.ElevatedWallpaperPath ?? string.Empty, options.ConfigRoot);
         }
 
+        // 安装器后置步骤：以当前登录用户身份写配置 / 启动项并拉起托盘进程。
+        if (!string.IsNullOrWhiteSpace(options.UserSetupPath))
+        {
+            return UserStateSetup.Run(options.UserSetupPath!, options.MicrozelloPath ?? string.Empty);
+        }
+
         ApplicationConfiguration.Initialize();
 
         if (options.ApplyCheck)

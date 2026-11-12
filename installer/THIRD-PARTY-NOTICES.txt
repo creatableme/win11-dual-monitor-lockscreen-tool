@@ -1,0 +1,43 @@
+﻿双屏锁屏壁纸工具 · 第三方组件与许可声明
+DualLockScreen · Third-Party Notices
+==================================================
+
+本安装包随附以下第三方组件。各组件的著作权归其作者所有，
+本工具只负责写入组件配置并调用其公开接口。
+
+1) Microzello · win11-lockscreen-wallpaper
+   Copyright (c) 2026 microzello
+   许可：MIT License（全文见 Microzello-LICENSE.txt）
+   源码：https://github.com/Microzello/win11-lockscreen-wallpaper
+   固定提交：f00973029b9195766e02167783a4f2e4f6422ef0
+   随包文件：LockScreenWallpaper.exe / .dll / .runtimeconfig.json
+   构建方式：在上述提交的源码上仅把目标框架改为 net10.0-windows，
+             使用 .NET 10 SDK 以框架依赖方式发布；未改动业务代码。
+   用途：绘制锁屏时钟阶段的副屏画面。
+
+2) VoidVolker · LockScreen
+   Copyright (c) 2025 VoidVolker
+   许可：MIT License（全文见 VoidVolker-LICENSE.txt）
+   源码：https://github.com/VoidVolker/LockScreen
+   固定版本：1.0.1.993（git 提交 12e69edbc769bc3c1cc06981a84ad3bd520e2691）
+   随包文件：
+     - LockScreen.exe / .dll、Wallpaper.exe / .dll、Lib.dll 及依赖 DLL：
+       由上述提交的源码使用 .NET 10 SDK 重新构建（仅把目标框架改为
+       net10.0-windows），未改动业务代码；
+     - LogonService/LogonService.exe 及其 .exe.config：
+       取自官方 1.0.1.993 x64 发布包 LockScreen.x64.7z。
+       上游仓库未公开该服务的源码，故按官方二进制原样分发，
+       构建脚本会先校验该 7z 的 SHA-256 再解包。
+   用途：绘制按下空格后密码框阶段的副屏画面，并由 Logon Service
+         在登录界面拉起 Wallpaper.exe。
+
+3) Microsoft .NET 10 Desktop Runtime (x64)
+   Copyright (c) Microsoft Corporation
+   许可：Microsoft 软件许可条款（安装运行时安装包时显示）
+   来源：https://dotnet.microsoft.com/download/dotnet/10.0
+   随包文件：runtime/windowsdesktop-runtime-10.0.15-win-x64.exe
+   用途：为上述两个框架依赖的组件提供运行时。.NET 9 已于
+         2026-11-10 结束支持，本包不再包含 .NET 9。
+
+许可证全文位于安装目录的 licenses 子目录；安装包的 checksums.sha256
+记录所有随包文件的 SHA-256，安装前会逐项校验。

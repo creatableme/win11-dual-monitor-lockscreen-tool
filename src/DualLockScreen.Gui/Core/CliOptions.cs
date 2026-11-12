@@ -9,6 +9,8 @@ public sealed class CliOptions
     public string? ResultPath { get; private set; }
     public string? ScreenshotPath { get; private set; }
     public string? ElevatedWallpaperPath { get; private set; }
+    public string? UserSetupPath { get; private set; }
+    public string? MicrozelloPath { get; private set; }
 
     /// <summary>只要出现过 --elevated-set-wallpaper 就算进入提权模式，参数缺失也要按错误返回，不落回界面。</summary>
     public bool ElevatedMode { get; private set; }
@@ -53,6 +55,12 @@ public sealed class CliOptions
                     options.ElevatedWallpaperPath = Next(args, ref i);
                     options.ElevatedMode = true;
                     break;
+                case "--user-setup":
+                    options.UserSetupPath = Next(args, ref i);
+                    break;
+                case "--micro-exe":
+                    options.MicrozelloPath = Next(args, ref i);
+                    break;
                 case "--demo-paths":
                     options.DemoPaths = true;
                     break;
@@ -93,5 +101,8 @@ public sealed class CliOptions
           --elevated-set-wallpaper <png>
                                  提权子进程入口：只写固定路径的 VoidVolker 配置，
                                  且只接受固定输出目录内的 PNG；不接受 --config-root
+          --user-setup <结果文件>  以当前登录用户身份写 Microzello 配置与启动项并拉起托盘，
+                                 结果写入指定 JSON（由安装器调用，不进入产品界面）
+          --micro-exe <路径>       --user-setup 使用的 Microzello 可执行文件
         """;
 }
