@@ -81,7 +81,16 @@ Write-Host '[1/8] checking pinned component sources...'
 Ensure-Repo $microSrc 'https://github.com/Microzello/win11-lockscreen-wallpaper.git' $microCommit
 Ensure-Repo $voidSrc 'https://github.com/VoidVolker/LockScreen.git' $voidCommit
 
-Set-TargetFramework (Join-Path $microSrc 'src\LockScreenWallpaper\LockScreenWallpaper.csproj') 'net8.0-windows' 'net10.0-windows'
+# Microzello 的托盘集成改动保存在仓库内补丁中；checkout -f 后重新应用，
+# 保证任何一次重建都不会丢失修改。
+$microPatch = Join-Path $repo 'installer\patches\microzello-tray.patch'
+if (-not (Test-Path $microPatch)) { throw "Microzello patch is missing: $microPatch" }
+git -C $microSrc apply --check $microPatch
+if ($LASTEXITCODE -ne 0) { throw "Microzello patch does not apply to $microCommit" }
+git -C $microSrc apply $microPatch
+if ($LASTEXITCODE -ne 0) { throw "git apply failed for $microPatch" }
+Write-Host "  applied $(Split-Path -Leaf $microPatch)"
+
 foreach ($project in @('Src\Lib\Lib.csproj', 'Src\LockScreen\LockScreen.csproj', 'Src\Wallpaper\Wallpaper.csproj')) {
     Set-TargetFramework (Join-Path $voidSrc $project) 'net9.0-windows7.0' 'net10.0-windows'
 }
@@ -172,6 +181,8 @@ foreach ($required in @(
 
 $voidVersion = (Get-Item (Join-Path $voidOut 'LockScreen.exe')).VersionInfo.FileVersion
 if ($voidVersion -ne '1.0.1.993') { throw "Unexpected VoidVolker version: $voidVersion" }
+$microVersion = (Get-Item (Join-Path $microOut 'LockScreenWallpaper.exe')).VersionInfo.FileVersion
+if ($microVersion -ne '1.0.1.994') { throw "Unexpected Microzello tray version: $microVersion (patch not applied?)" }
 $microRuntime = Get-Content (Join-Path $microOut 'LockScreenWallpaper.runtimeconfig.json') -Raw
 if ($microRuntime -notmatch '"tfm":\s*"net10\.0"') { throw 'Microzello is not a net10.0 build.' }
 $voidRuntime = Get-Content (Join-Path $voidOut 'LockScreen.runtimeconfig.json') -Raw
@@ -199,11 +210,11 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
 
 Write-Host '[8/8] hashing installer...'
-$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.0-win-x64-offline.exe'
+$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.1-win-x64-offline.exe'
 Assert-File $setup
 $hash = Get-Sha256 $setup
 $sizeMb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.0-win-x64-offline.sha256.txt'
+$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.1-win-x64-offline.sha256.txt'
 "$hash *$(Split-Path $setup -Leaf)" | Set-Content -Path $hashFile -Encoding ascii
 
 Write-Host ''

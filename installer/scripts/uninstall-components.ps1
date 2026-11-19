@@ -175,6 +175,29 @@ if ($state.user -and -not [string]::IsNullOrWhiteSpace($state.user.runKeyName)) 
     }
 }
 
+# ---------------- GUI pointer registry key (only values we wrote) ----------------
+if ($state.registry -and -not [string]::IsNullOrWhiteSpace($state.registry.key)) {
+    $keyPath = [string]$state.registry.key
+    if (Test-Path $keyPath) {
+        foreach ($property in @($state.registry.values.PSObject.Properties)) {
+            $expected = [string]$property.Value
+            $current = (Get-ItemProperty -Path $keyPath -Name $property.Name -ErrorAction SilentlyContinue).$($property.Name)
+            if ($null -ne $current -and $current -eq $expected) {
+                Remove-ItemProperty -Path $keyPath -Name $property.Name -Force -ErrorAction SilentlyContinue
+                Write-Log "Removed registry value $($property.Name) from $keyPath."
+            }
+        }
+
+        if ($state.registry.created) {
+            $remaining = @(Get-ChildItem -Path $keyPath -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -Path $keyPath -Force -ErrorAction SilentlyContinue
+                Write-Log "Removed empty registry key $keyPath."
+            }
+        }
+    }
+}
+
 # 用户配置（Microzello / VoidVolker settings.json）按设计保留，不在这里删除。
 Remove-Item -Path $StatePath -Force -ErrorAction SilentlyContinue
 Write-Log 'Uninstall cleanup finished. User configuration was preserved.'

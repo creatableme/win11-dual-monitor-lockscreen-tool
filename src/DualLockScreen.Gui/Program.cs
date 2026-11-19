@@ -32,13 +32,40 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
 
-        if (options.ApplyCheck)
+        // 验证/截图/提权入口可以并行运行；普通界面只允许一个实例，
+        // 重复启动时广播激活消息后立即退出，由已运行窗口负责恢复。
+        bool headless = options.ApplyCheck
+            || options.ElevatedMode
+            || !string.IsNullOrWhiteSpace(options.ScreenshotPath);
+        Mutex? instanceMutex = null;
+        if (!headless)
         {
-            NativeMethods.AttachConsole();
-            return ApplyCheckCommand.Run(options);
+            instanceMutex = SingleInstance.TryAcquire();
+            if (instanceMutex is null)
+            {
+                SingleInstance.ActivateExisting();
+                return 0;
+            }
         }
 
-        Application.Run(new MainForm(options));
-        return 0;
+        try
+        {
+            if (options.ApplyCheck)
+            {
+                NativeMethods.AttachConsole();
+                return ApplyCheckCommand.Run(options);
+            }
+
+            Application.Run(new MainForm(options));
+            return 0;
+        }
+        finally
+        {
+            if (instanceMutex is not null)
+            {
+                instanceMutex.ReleaseMutex();
+                instanceMutex.Dispose();
+            }
+        }
     }
 }

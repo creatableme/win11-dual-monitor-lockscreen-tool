@@ -51,6 +51,8 @@ $payloadChecked = 0
 
 $microDir = Join-Path $env:ProgramFiles 'LockScreenWallpaper'
 $microExe = Join-Path $microDir 'LockScreenWallpaper.exe'
+# 托盘集成版本；低于此版本的旧包必须替换，不能仅凭“签名有效 + net10”复用。
+$microRequiredVersion = [version]'1.0.1.994'
 
 $voidDir = Join-Path $env:ProgramFiles 'VoidVolker\LockScreen'
 $voidExe = Join-Path $voidDir 'LockScreen.exe'
@@ -312,16 +314,21 @@ try {
     $expectedMicroSha = Get-ManifestHash 'microzello\LockScreenWallpaper.exe'
     $microSigStatus = if (Test-Path $microExe) { (Get-AuthenticodeSignature $microExe).Status.ToString() } else { 'Missing' }
     $microHash = if (Test-Path $microExe) { Get-Sha256 $microExe } else { '' }
-    # 签名会改变 exe 哈希，不能直接和载荷哈希比较；以“签名有效 + runtimeconfig 为 net10.0”判定兼容。
+    $microVersion = if (Test-Path $microExe) {
+        try { [version](Get-Item $microExe).VersionInfo.FileVersion } catch { $null }
+    } else { $null }
+    $microVersionOk = $microVersion -and ($microVersion -ge $microRequiredVersion)
+    # 签名会改变 exe 哈希，不能直接和载荷哈希比较；以“签名有效 + net10.0 + 版本”
+    # 判定兼容。版本判断保证装有旧托盘的机器会被升级，而不是被当成可复用。
     $microRuntimeConfig = Join-Path $microDir 'LockScreenWallpaper.runtimeconfig.json'
     $microRuntimeOk = (Test-Path $microRuntimeConfig) -and ((Get-Content $microRuntimeConfig -Raw) -match '"tfm":\s*"net10\.0"')
-    if ((Test-Path $microExe) -and $microSigStatus -eq 'Valid' -and $microRuntimeOk) {
+    if ((Test-Path $microExe) -and $microSigStatus -eq 'Valid' -and $microRuntimeOk -and $microVersionOk) {
         $microReuse = $true
-        Write-Log "Reusing existing Microzello at $microExe (signature valid, net10.0 runtimeconfig)."
+        Write-Log "Reusing existing Microzello at $microExe (signature valid, net10.0, version $microVersion)."
     }
     else {
         if (Test-Path $microExe) {
-            Write-Log "Existing Microzello is not a compatible packaged build (hash=$microHash signature=$microSigStatus net10=$microRuntimeOk); replacing."
+            Write-Log "Existing Microzello needs replacement (version=$microVersion required=$microRequiredVersion hash=$microHash signature=$microSigStatus net10=$microRuntimeOk)."
         }
 
         Stop-ProcessByPath $microExe | Out-Null
@@ -555,6 +562,24 @@ try {
     if (-not (Test-Path $helper)) {
         Fail "Main application is missing: $helper"
     }
+
+    # 托盘组件通过这个指针找到主界面，不把安装路径写死在组件里。
+    $installKey = 'HKLM:\SOFTWARE\DualLockScreen'
+    $keyExisted = Test-Path $installKey
+    New-Item -Path $installKey -Force | Out-Null
+    Set-ItemProperty -Path $installKey -Name 'GuiPath' -Value $helper -Force
+    Set-ItemProperty -Path $installKey -Name 'InstallPath' -Value $AppDir -Force
+    $state.registry = [ordered]@{
+        key = $installKey
+        created = (-not $keyExisted)
+        values = [ordered]@{
+            GuiPath = $helper
+            InstallPath = $AppDir
+        }
+    }
+    Save-State
+    Write-Log "Recorded GUI pointer in $installKey (created=$(-not $keyExisted))."
+
     $vbsPath = Join-Path $env:TEMP "duallock-user-setup-$runId.vbs"
     $vbs = @"
 Set sh = CreateObject("WScript.Shell")
@@ -633,6 +658,9 @@ sh.Run """$helper"" --user-setup ""$userResultPath"" --micro-exe ""$microExe""",
     $microRunning = [bool](Get-Process -Id $userState.processId -ErrorAction SilentlyContinue)
     $microSigStatus = if (Test-Path $microExe) { (Get-AuthenticodeSignature $microExe).Status.ToString() } else { 'Missing' }
     $microHashNow = if (Test-Path $microExe) { Get-Sha256 $microExe } else { '' }
+    $microVersionNow = if (Test-Path $microExe) {
+        try { [version](Get-Item $microExe).VersionInfo.FileVersion } catch { $null }
+    } else { $null }
     $voidService = Get-CimInstance Win32_Service -Filter "Name='$voidServiceName'" -ErrorAction SilentlyContinue
     $voidVersion = if (Test-Path $voidExe) { (Get-Item $voidExe).VersionInfo.FileVersion } else { $null }
     $voidImage = if ($voidService) { Get-ServiceImagePath $voidService.PathName } else { '' }
@@ -640,6 +668,8 @@ sh.Run """$helper"" --user-setup ""$userResultPath"" --micro-exe ""$microExe""",
 
     if (-not (Test-Path $microExe)) { $errors.Add('Microzello executable is missing.') }
     if ($microSigStatus -ne 'Valid') { $errors.Add("Microzello signature is $microSigStatus.") }
+    if (-not $microVersionNow) { $errors.Add('Microzello version is missing.') }
+    elseif ($microVersionNow -lt $microRequiredVersion) { $errors.Add("Microzello version $microVersionNow is older than $microRequiredVersion (tray integration missing).") }
     if (-not $microConfigPresent) { $errors.Add('Microzello config is missing for the interactive user.') }
     if (-not $microRunning) { $errors.Add('Microzello tray process is not running.') }
     if (-not $voidService) { $errors.Add('LogonService is missing.') }
@@ -669,6 +699,8 @@ sh.Run """$helper"" --user-setup ""$userResultPath"" --micro-exe ""$microExe""",
         microzello = @{
             reused = $microReuse
             path = $microExe
+            version = if (Test-Path $microExe) { (Get-Item $microExe).VersionInfo.FileVersion } else { $null }
+            requiredVersion = $microRequiredVersion.ToString()
             hash = $microHashNow
             signature = $microSigStatus
             running = $microRunning
@@ -692,6 +724,7 @@ sh.Run """$helper"" --user-setup ""$userResultPath"" --micro-exe ""$microExe""",
             exe = (Join-Path $AppDir 'DualLockScreen.exe')
         }
         statePath = $StatePath
+        registry = $state.registry
         errors = @($errors)
         warnings = @($warnings)
     }
@@ -704,7 +737,7 @@ sh.Run """$helper"" --user-setup ""$userResultPath"" --micro-exe ""$microExe""",
         "Windows: $($report.windows)",
         "Payload: $payloadChecked/$payloadFileCount files verified against checksums.sha256",
         ".NET 10 Desktop Runtime: $runtimeVersion (installedNow=$runtimeInstalled)",
-        "Microzello: reused=$microReuse signature=$microSigStatus running=$microRunning config=$microConfigPresent",
+        "Microzello: reused=$microReuse version=$microVersionNow (required $microRequiredVersion) signature=$microSigStatus running=$microRunning config=$microConfigPresent",
         "VoidVolker: reused=$voidReuse version=$voidVersion service=$($report.voidvolker.service) image=$voidImage",
         "User: $interactiveAccount ($interactiveSid) config=$($userState.configPath) runKey=$($userState.runKeyName)",
         "State: $StatePath",

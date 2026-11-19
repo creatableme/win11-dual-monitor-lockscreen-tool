@@ -1,0 +1,353 @@
+diff --git a/src/LockScreenWallpaper/LockScreenWallpaper.csproj b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
+index 7626b0c..ca58a17 100644
+--- a/src/LockScreenWallpaper/LockScreenWallpaper.csproj
++++ b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
+@@ -2,7 +2,7 @@
+ 
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFramework>net8.0-windows</TargetFramework>
++    <TargetFramework>net10.0-windows</TargetFramework>
+     <UseWindowsForms>true</UseWindowsForms>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>enable</ImplicitUsings>
+@@ -10,6 +10,10 @@
+     <RootNamespace>LockScreenWallpaper</RootNamespace>
+     <ApplicationManifest>app.manifest</ApplicationManifest>
+     <InvariantGlobalization>true</InvariantGlobalization>
++    <!-- DualLockScreen 托盘集成版本：安装器用 FileVersion 判断是否需要升级。 -->
++    <Version>1.0.1.994</Version>
++    <AssemblyVersion>1.0.1.994</AssemblyVersion>
++    <FileVersion>1.0.1.994</FileVersion>
+   </PropertyGroup>
+ 
+ </Project>
+diff --git a/src/LockScreenWallpaper/OverlayManager.cs b/src/LockScreenWallpaper/OverlayManager.cs
+index e762277..7130975 100644
+--- a/src/LockScreenWallpaper/OverlayManager.cs
++++ b/src/LockScreenWallpaper/OverlayManager.cs
+@@ -31,6 +31,8 @@ internal sealed class OverlayManager : IDisposable
+ 
+     public bool IsShowing => _overlays.Count > 0;
+ 
++    public int Count => _overlays.Count;
++
+     public void ShowAll(AppSettings settings)
+     {
+         _activeSettings = settings;
+@@ -103,6 +105,10 @@ internal sealed class OverlayManager : IDisposable
+         {
+             try
+             {
++                // 先退出置顶并隐藏，再销毁；即使 Close 因窗口状态异常没有立刻
++                // 完成，也不会继续盖在桌面上。
++                overlay.TopMost = false;
++                overlay.Hide();
+                 overlay.Close();
+                 overlay.Dispose();
+             }
+diff --git a/src/LockScreenWallpaper/TrayApplicationContext.cs b/src/LockScreenWallpaper/TrayApplicationContext.cs
+index c92c288..2a29f94 100644
+--- a/src/LockScreenWallpaper/TrayApplicationContext.cs
++++ b/src/LockScreenWallpaper/TrayApplicationContext.cs
+@@ -1,42 +1,40 @@
+ using Microsoft.Win32;
+ using System.Diagnostics;
++using System.Drawing;
+ 
+ namespace LockScreenWallpaper;
+ 
+ /// <summary>
+-/// Hosts the tray icon, settings menu, and the SessionSwitch hook that shows/hides
+-/// the overlay windows when the workstation locks and unlocks.
++/// Hosts the tray icon and the SessionSwitch hook that shows/hides the overlay
++/// windows when the workstation locks and unlocks. The tray no longer owns any
++/// wallpaper/preview UI: all user interaction goes through the DualLockScreen
++/// window, which is started as a normal-user process.
+ /// </summary>
+ internal sealed class TrayApplicationContext : ApplicationContext
+ {
+-    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+-    private const string RunValueName = "LockScreenWallpaper";
++    private const string InstallKeyPath = @"SOFTWARE\DualLockScreen";
++    private const string GuiPathValueName = "GuiPath";
+ 
+     private readonly Stopwatch _sinceLastEvent = Stopwatch.StartNew();
+     private readonly NotifyIcon _trayIcon;
+     private readonly OverlayManager _overlayManager = new();
+-    private readonly System.Windows.Forms.Timer _previewTimer;
+     private AppSettings _settings;
++    private long _lastOpenTick = -10000;
++    private bool _exiting;
+ 
+     public TrayApplicationContext()
+     {
+         _settings = AppSettings.Load();
+ 
+-        _previewTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+-        _previewTimer.Tick += (_, _) =>
+-        {
+-            _previewTimer.Stop();
+-            _overlayManager.HideAll();
+-        };
+-
+         _trayIcon = new NotifyIcon
+         {
+             Icon = SystemIcons.Application,
+-            Text = "Lock Screen Wallpaper",
++            Text = "锁屏壁纸后台（双屏）",
+             Visible = true,
+             ContextMenuStrip = BuildMenu(),
+         };
+-        _trayIcon.DoubleClick += (_, _) => PreviewOverlays();
++        // 只订阅 MouseClick：双击会连续产生两次单击事件，由 500ms 防抖合并。
++        _trayIcon.MouseClick += OnTrayMouseClick;
+ 
+         SystemEvents.SessionSwitch += OnSessionSwitch;
+     }
+@@ -45,101 +43,98 @@ internal sealed class TrayApplicationContext : ApplicationContext
+     {
+         var menu = new ContextMenuStrip();
+ 
+-        var setDefaultItem = new ToolStripMenuItem("Set default wallpaper...");
+-        setDefaultItem.Click += (_, _) => SetDefaultImage();
+-        menu.Items.Add(setDefaultItem);
+-
+-        var perMonitorMenu = new ToolStripMenuItem("Set wallpaper for monitor");
+-        menu.Items.Add(perMonitorMenu);
+-        menu.Opening += (_, _) => RebuildPerMonitorMenu(perMonitorMenu);
+-        RebuildPerMonitorMenu(perMonitorMenu);
+-
+-        menu.Items.Add(new ToolStripSeparator());
+-
+-        var previewItem = new ToolStripMenuItem("Preview overlay (5s)");
+-        previewItem.Click += (_, _) => PreviewOverlays();
+-        menu.Items.Add(previewItem);
+-
+-        var logItem = new ToolStripMenuItem("Open event log");
+-        logItem.Click += (_, _) => OpenEventLog();
+-        menu.Items.Add(logItem);
++        var openItem = new ToolStripMenuItem("打开主界面");
++        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
++        openItem.Click += (_, _) => OpenMainWindow();
++        menu.Items.Add(openItem);
+ 
+         menu.Items.Add(new ToolStripSeparator());
+ 
+-        var startupItem = new ToolStripMenuItem("Start with Windows")
+-        {
+-            CheckOnClick = true,
+-            Checked = IsStartupEnabled(),
+-        };
+-        startupItem.Click += (_, _) => SetStartupEnabled(startupItem.Checked);
+-        menu.Items.Add(startupItem);
+-
+-        menu.Items.Add(new ToolStripSeparator());
+-
+-        var exitItem = new ToolStripMenuItem("Exit");
++        var exitItem = new ToolStripMenuItem("退出后台");
+         exitItem.Click += (_, _) => ExitApplication();
+         menu.Items.Add(exitItem);
+ 
+         return menu;
+     }
+ 
+-    private void RebuildPerMonitorMenu(ToolStripMenuItem parent)
++    private void OnTrayMouseClick(object? sender, MouseEventArgs e)
+     {
+-        parent.DropDownItems.Clear();
+-
+-        var secondaryScreens = Screen.AllScreens.Where(s => !s.Primary).ToList();
+-        if (secondaryScreens.Count == 0)
++        if (e.Button != MouseButtons.Left)
+         {
+-            parent.DropDownItems.Add(new ToolStripMenuItem("No secondary monitors detected") { Enabled = false });
+             return;
+         }
+ 
+-        foreach (var screen in secondaryScreens)
++        // 左键单击和双击都打开主界面；双击的第二次点击在 500ms 内被忽略，
++        // 不会重复启动（主界面自身还有单实例保护）。
++        long now = Environment.TickCount64;
++        if (now - _lastOpenTick < 500)
+         {
+-            var deviceName = screen.DeviceName;
+-            var label = $"{deviceName} ({screen.Bounds.Width}x{screen.Bounds.Height})";
+-            var item = new ToolStripMenuItem(label);
+-            item.Click += (_, _) => SetPerMonitorImage(deviceName);
+-            parent.DropDownItems.Add(item);
++            return;
+         }
++        _lastOpenTick = now;
++        OpenMainWindow();
+     }
+ 
+-    private void SetDefaultImage()
++    private void OpenMainWindow()
+     {
+-        var path = PromptForImage();
+-        if (path is null) return;
+-
+-        _settings.DefaultImagePath = path;
+-        _settings.Save();
+-    }
+-
+-    private void SetPerMonitorImage(string deviceName)
+-    {
+-        var path = PromptForImage();
+-        if (path is null) return;
++        string? guiPath = ResolveGuiPath();
++        if (guiPath is null)
++        {
++            MessageBox.Show(
++                "找不到 DualLockScreen 主界面。请重新运行离线安装包修复安装。",
++                "锁屏壁纸后台",
++                MessageBoxButtons.OK,
++                MessageBoxIcon.Warning);
++            return;
++        }
+ 
+-        _settings.PerMonitorImages[deviceName] = path;
+-        _settings.Save();
++        try
++        {
++            // 通过 Explorer 启动，避免把本进程的 uiAccess 令牌继承给界面进程；
++            // 界面以普通用户权限运行，不会触发 UAC。若界面已打开，由它的
++            // 单实例逻辑恢复并激活，不会再建第二个窗口。
++            Process.Start(new ProcessStartInfo
++            {
++                FileName = "explorer.exe",
++                Arguments = "\"" + guiPath + "\"",
++                UseShellExecute = false,
++                CreateNoWindow = true,
++            });
++            Log.Write($"Open main window: {guiPath}");
++        }
++        catch (Exception ex)
++        {
++            Log.Write($"Failed to open main window: {ex}");
++            MessageBox.Show(
++                "打开主界面失败：" + ex.Message,
++                "锁屏壁纸后台",
++                MessageBoxButtons.OK,
++                MessageBoxIcon.Warning);
++        }
+     }
+ 
+-    private static string? PromptForImage()
++    private static string? ResolveGuiPath()
+     {
+-        using var dialog = new OpenFileDialog
++        try
+         {
+-            Filter = "Image files|*.jpg;*.jpeg;*.png;*.bmp|All files|*.*",
+-            Title = "Choose a wallpaper image",
+-        };
+-
+-        return dialog.ShowDialog() == DialogResult.OK ? dialog.FileName : null;
+-    }
++            using var key = Registry.LocalMachine.OpenSubKey(InstallKeyPath);
++            if (key?.GetValue(GuiPathValueName) is string configured
++                && !string.IsNullOrWhiteSpace(configured)
++                && File.Exists(configured))
++            {
++                return configured;
++            }
++        }
++        catch
++        {
++            // 读不到注册表时退回默认安装路径。
++        }
+ 
+-    /// <summary>Lets the user see the overlay without actually locking the workstation.</summary>
+-    private void PreviewOverlays()
+-    {
+-        _settings = AppSettings.Load();
+-        _overlayManager.ShowAll(_settings);
+-        _previewTimer.Stop();
+-        _previewTimer.Start();
++        string fallback = Path.Combine(
++            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
++            "DualLockScreen",
++            "DualLockScreen.exe");
++        return File.Exists(fallback) ? fallback : null;
+     }
+ 
+     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+@@ -153,53 +148,44 @@ internal sealed class TrayApplicationContext : ApplicationContext
+             case SessionSwitchReason.SessionLock:
+                 _settings = AppSettings.Load();
+                 _overlayManager.ShowAll(_settings);
+-                Log.Write("  overlay shown");
++                Log.Write($"  overlay shown ({_overlayManager.Count})");
+                 break;
++
+             case SessionSwitchReason.SessionUnlock:
+-                _overlayManager.HideAll();
+-                Log.Write("  overlay hidden");
++            case SessionSwitchReason.SessionLogoff:
++            case SessionSwitchReason.RemoteDisconnect:
++            case SessionSwitchReason.ConsoleDisconnect:
++                HideOverlays(e.Reason.ToString());
+                 break;
+         }
+     }
+ 
+-    private static void OpenEventLog()
+-    {
+-        if (!File.Exists(Log.FilePath))
+-        {
+-            MessageBox.Show(
+-                "No events have been logged yet. Lock the workstation (Win+L) at least once first.",
+-                "Lock Screen Wallpaper",
+-                MessageBoxButtons.OK,
+-                MessageBoxIcon.Information);
+-            return;
+-        }
+-
+-        Process.Start(new ProcessStartInfo(Log.FilePath) { UseShellExecute = true });
+-    }
+-
+-    private static bool IsStartupEnabled()
++    private void HideOverlays(string reason)
+     {
+-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+-        return key?.GetValue(RunValueName) is not null;
++        int before = _overlayManager.Count;
++        _overlayManager.HideAll();
++        Log.Write($"  overlay hidden ({before} closed, reason={reason})");
+     }
+ 
+-    private static void SetStartupEnabled(bool enabled)
++    private void ExitApplication()
+     {
+-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
+-            ?? Registry.CurrentUser.CreateSubKey(RunKeyPath)!;
+-
+-        if (enabled)
++        if (_exiting)
+         {
+-            key.SetValue(RunValueName, $"\"{Application.ExecutablePath}\"");
++            return;
+         }
+-        else
++
++        DialogResult answer = MessageBox.Show(
++            "退出后台后，锁屏时钟阶段的副屏画面将停止显示。\n\n确定要退出吗？",
++            "退出锁屏壁纸后台",
++            MessageBoxButtons.YesNo,
++            MessageBoxIcon.Warning,
++            MessageBoxDefaultButton.Button2);
++        if (answer != DialogResult.Yes)
+         {
+-            key.DeleteValue(RunValueName, throwOnMissingValue: false);
++            return;
+         }
+-    }
+ 
+-    private void ExitApplication()
+-    {
++        _exiting = true;
+         SystemEvents.SessionSwitch -= OnSessionSwitch;
+         _overlayManager.Dispose();
+         _trayIcon.Visible = false;

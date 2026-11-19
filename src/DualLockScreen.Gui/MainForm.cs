@@ -1,4 +1,5 @@
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using DualLockScreen.Core;
 using DualLockScreen.Ui;
 
@@ -58,6 +59,34 @@ public sealed class MainForm : Form
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
     private static readonly Size DesignClientSize = new(1120, 760);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == SingleInstance.ActivateMessage)
+        {
+            RestoreAndActivate();
+            return;
+        }
+
+        base.WndProc(ref m);
+    }
+
+    /// <summary>托盘再次打开时恢复已存在的窗口，不新建第二个界面。</summary>
+    private void RestoreAndActivate()
+    {
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Show();
+        Activate();
+        BringToFront();
+        SetForegroundWindow(Handle);
+    }
 
     public MainForm(CliOptions options)
     {

@@ -1,7 +1,7 @@
 ﻿双屏锁屏壁纸（DualLockScreen）快速上手
-版本 0.3.0 · Windows 11 x64
+版本 0.3.1 · Windows 11 x64
 
-如果你运行的是离线安装包（DualLockScreen-Setup-0.3.0-win-x64-offline.exe）：
+如果你运行的是离线安装包（DualLockScreen-Setup-0.3.1-win-x64-offline.exe）：
 - 两个副屏组件与 .NET 10 Desktop Runtime 已随包安装，第四节可以跳过；
 - 安装器会注册 LogonService、导入一张本机代码签名证书、写当前用户的启动项，
   并把本次新增项记录到 C:\ProgramData\DualLockScreen\install-state.json；
@@ -91,13 +91,20 @@ Windows.System.UserProfile.LockScreen.SetImageFileAsync，
   卸载时只按 install-state.json 清理本产品新增的证书/服务/文件，组件配置保留。
 - 已实测环境：Windows 11 25H2 (build 26200)，主屏 1920×1080 @100%、副屏 2560×1600 @200%。
 
-六、示例壁纸
+六、托盘（离线安装包）
+
+- 左键单击或双击托盘图标：打开主界面。主界面已打开时只会恢复并激活，不会出现第二个窗口。
+- 右键菜单：「打开主界面」「退出后台」。
+- 退出后台前会提示：锁屏时钟阶段的副屏画面将停止显示；默认按钮是「否」。
+- 托盘不再提供全屏预览入口；真实锁屏的画面不受影响。
+
+七、示例壁纸
 
 示例壁纸-16x9.png 是 3840×2160 的抽象渐变图，仅用于试用，可换成自己的图。
 16:9 原图放到 16:10 副屏上会左右各裁掉一小条，这是「铺满不留黑边」的预期结果：
 先等比放大到刚好覆盖副屏，再居中裁掉溢出部分，与 Export-FittedWallpaper.ps1 的算法一致。
 
-七、校验文件
+八、校验文件
 
 ZIP 的 SHA-256 记录在随附的 .sha256.txt 里。校验方法：
   certutil -hashfile DualLockScreen-0.1.0-win-x64-portable.zip SHA256

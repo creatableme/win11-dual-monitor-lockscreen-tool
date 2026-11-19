@@ -46,11 +46,15 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1
 ```
 
-产物为 `dist\DualLockScreen-Setup-0.3.0-win-x64-offline.exe`。包内是主程序、按固定提交重建的
+产物为 `dist\DualLockScreen-Setup-0.3.1-win-x64-offline.exe`。包内是主程序、按固定提交重建的
 Microzello、VoidVolker 1.0.1.993（.NET 10 重建，LogonService 取自官方 7z）以及
 .NET 10.0.15 Desktop Runtime。33 个载荷文件全部列入 `checksums.sha256`，安装前逐项校验；
 证书、服务、组件文件与当前用户启动项会记录到 `C:\ProgramData\DualLockScreen\install-state.json`，
 供失败回滚或卸载时按记录清理。细节见 [`installer/README.md`](installer/README.md)。
+
+托盘由 Microzello 提供：左键单击或双击打开主界面，右键只有「打开主界面」「退出后台」；
+打开界面通过 Explorer 以普通用户权限启动，不继承 uiAccess、不触发 UAC，
+已打开时只恢复并激活。原先的 5 秒全屏预览入口已移除。
 
 ### 界面做了什么
 
