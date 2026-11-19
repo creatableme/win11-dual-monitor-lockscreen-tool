@@ -21,14 +21,29 @@ public sealed class MainForm : Form
     private Image? _sourceImage;
     private Bitmap? _fittedImage;
 
+    // 启动时只读读到的“当前配置”；与 _sourceImage（待应用）分开保存。
+    private CurrentConfigSnapshot? _currentSnapshot;
+    private Image? _currentPrimaryImage;
+    private Image? _currentClockImage;
+    private Image? _currentPasswordImage;
+    private string? _currentPrimaryError;
+    private string? _currentClockError;
+    private string? _currentPasswordError;
+    private bool _hasPendingSelection;
+    private int _configReadGeneration;
+
     private readonly ScreenPreview _primaryPreview = new();
     private readonly ScreenPreview _secondaryPreview = new();
+    private readonly ScreenPreview _secondaryPasswordPreview = new();
+    private readonly TableLayoutPanel _secondaryStageRow = new();
     private readonly Label _primaryInfo = new();
     private readonly Label _secondaryInfo = new();
     private readonly Label _displaySummary = new();
 
     private readonly Label _imageName = new();
     private readonly Label _imageMeta = new();
+    private readonly Label _configStatus = new();
+    private readonly Label _fitHint = new();
     private readonly Label _outputPath = new();
     private readonly RoundedButton _applyButton = new();
     private readonly RoundedButton _lockButton = new();
@@ -379,7 +394,7 @@ public sealed class MainForm : Form
         }
         else
         {
-            SetStatus("先选择一张壁纸原图，再查看双屏预览。也可以把图片直接拖进窗口。");
+            _ = RestoreCurrentConfigAsync();
         }
 
         // 首次显示没有 Resize 可用：这里主动排一次，让预览从基准高度撑到窗口高度；
@@ -482,6 +497,7 @@ public sealed class MainForm : Form
         {
             _primaryPreview.Height = target;
             _secondaryPreview.Height = target;
+            _secondaryPasswordPreview.Height = target;
         }
 
     }
@@ -566,14 +582,14 @@ public sealed class MainForm : Form
             Header = isPrimary ? "主屏" : "副屏",
             HeaderHint = isPrimary
                 ? "Windows 原生锁屏 · 自动换图"
-                : "居中裁切副本 · 与写入的 PNG 同一套像素",
+                : "时钟 / 密码框两阶段 · 当前配置只读",
         };
 
         ScreenPreview preview = isPrimary ? _primaryPreview : _secondaryPreview;
         preview.Height = 210;
         preview.Margin = new Padding(0, 0, 0, 8);
-        preview.Badge = isPrimary ? "原图 · 居中填充" : "裁切副本 · 铺满";
-        preview.EmptyText = "未选择壁纸";
+        preview.Badge = isPrimary ? "原图 · 居中填充" : "当前 · 时钟阶段";
+        preview.EmptyText = isPrimary ? "未读到主屏锁屏图" : "未读到时钟阶段图片";
         preview.MissingText = isPrimary ? "未检测到显示器" : "未检测到副屏";
 
         Label info = isPrimary ? _primaryInfo : _secondaryInfo;
@@ -583,7 +599,37 @@ public sealed class MainForm : Form
         info.Margin = new Padding(2, 0, 0, 0);
         info.Text = "检测中…";
 
-        card.AddRow(preview);
+        if (isPrimary)
+        {
+            card.AddRow(preview);
+        }
+        else
+        {
+            _secondaryPasswordPreview.Height = 210;
+            _secondaryPasswordPreview.Margin = new Padding(0, 0, 0, 8);
+            _secondaryPasswordPreview.Badge = "当前 · 密码框阶段";
+            _secondaryPasswordPreview.EmptyText = "未读到密码框阶段图片";
+            _secondaryPasswordPreview.MissingText = "未检测到副屏";
+            _secondaryPasswordPreview.Visible = false;
+
+            _secondaryStageRow.ColumnCount = 2;
+            _secondaryStageRow.RowCount = 1;
+            _secondaryStageRow.Dock = DockStyle.Top;
+            _secondaryStageRow.AutoSize = true;
+            _secondaryStageRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _secondaryStageRow.BackColor = UiTheme.Surface;
+            _secondaryStageRow.Margin = new Padding(0);
+            _secondaryStageRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _secondaryStageRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            _secondaryStageRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 0));
+            preview.Dock = DockStyle.Fill;
+            _secondaryPasswordPreview.Dock = DockStyle.Fill;
+            _secondaryStageRow.Controls.Add(preview, 0, 0);
+            _secondaryStageRow.Controls.Add(_secondaryPasswordPreview, 1, 0);
+            _secondaryStageRow.SetColumnSpan(preview, 2);
+            card.AddRow(_secondaryStageRow);
+        }
+
         card.AddRow(info);
         return card;
     }
@@ -661,8 +707,15 @@ public sealed class MainForm : Form
         _imageMeta.AutoSize = true;
         _imageMeta.Font = UiTheme.Small;
         _imageMeta.ForeColor = UiTheme.Muted;
-        _imageMeta.Text = "支持 PNG / JPG / BMP / GIF / TIFF，建议使用 16:9 原图";
+        _imageMeta.Text = "打开界面只读读取；选择新图片后才写入";
         _imageMeta.Margin = new Padding(0, 0, 0, 2);
+
+        _configStatus.AutoSize = true;
+        _configStatus.MaximumSize = new Size(540, 0);
+        _configStatus.Font = UiTheme.Small;
+        _configStatus.ForeColor = UiTheme.Muted;
+        _configStatus.Text = "当前配置：启动时只读读取…";
+        _configStatus.Margin = new Padding(0, 0, 0, 6);
 
         _outputPath.AutoSize = true;
         _outputPath.Font = UiTheme.Small;
@@ -701,26 +754,32 @@ public sealed class MainForm : Form
         {
             RefreshDisplays();
             UpdateComponentStatus();
-            SetStatus("已重新读取显示器信息。");
+            if (_hasPendingSelection)
+            {
+                SetStatus("已重新读取显示器信息；待应用图片保持不变。");
+            }
+            else
+            {
+                _ = RestoreCurrentConfigAsync();
+            }
         };
 
         actions.Controls.Add(_applyButton);
         actions.Controls.Add(_lockButton);
         actions.Controls.Add(refreshButton);
 
-        var hint = new Label
-        {
-            AutoSize = true,
-            Font = UiTheme.Small,
-            ForeColor = UiTheme.Idle,
-            Text = "裁切算法与 Export-FittedWallpaper.ps1 一致：等比放大到刚好覆盖副屏，再居中裁掉溢出部分。",
-            Margin = new Padding(0, 0, 0, 8),
-        };
+        _fitHint.AutoSize = true;
+        _fitHint.Font = UiTheme.Small;
+        _fitHint.ForeColor = UiTheme.Idle;
+        _fitHint.Text = "裁切算法与 Export-FittedWallpaper.ps1 一致：等比放大到刚好覆盖副屏，再居中裁掉溢出部分。";
+        _fitHint.Margin = new Padding(0, 0, 0, 8);
+        _fitHint.Visible = false;
 
         card.AddRow(pickRow);
         card.AddRow(_imageMeta);
+        card.AddRow(_configStatus);
         card.AddRow(_outputPath);
-        card.AddRow(hint);
+        card.AddRow(_fitHint);
         card.AddRow(actions);
         return card;
     }
@@ -904,6 +963,7 @@ public sealed class MainForm : Form
 
         _primaryPreview.Display = _primary;
         _secondaryPreview.Display = _secondary;
+        _secondaryPasswordPreview.Display = _secondary;
 
         _primaryInfo.Text = _primary is null
             ? "未检测到显示器"
@@ -962,10 +1022,243 @@ public sealed class MainForm : Form
         return string.IsNullOrEmpty(status.Note) ? "配置：" + path : "配置：" + path + " · " + status.Note;
     }
 
+    private async Task RestoreCurrentConfigAsync()
+    {
+        if (_hasPendingSelection)
+        {
+            return;
+        }
+
+        int generation = ++_configReadGeneration;
+        _configStatus.Text = "当前配置：正在只读读取…";
+        SetStatus("正在只读读取当前配置（不会写入系统设置）…");
+
+        CurrentConfigSnapshot snapshot;
+        try
+        {
+            snapshot = await CurrentConfigReader.ReadAsync(_context, _secondary);
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed || generation != _configReadGeneration || _hasPendingSelection)
+            {
+                return;
+            }
+            _configStatus.Text = "当前配置读取失败：" + ex.Message;
+            SetStatus("读取当前配置失败；仍可选择新图片。", StatusTone.Warning);
+            return;
+        }
+
+        if (IsDisposed || generation != _configReadGeneration || _hasPendingSelection)
+        {
+            // 读取期间用户已经选了新图：保留“待应用”，不能被旧配置覆盖。
+            return;
+        }
+
+        ApplyCurrentSnapshot(snapshot);
+    }
+
+    private void ApplyCurrentSnapshot(CurrentConfigSnapshot snapshot)
+    {
+        // 先加载新图，再替换并重绘，最后释放旧图；避免绘制线程碰到已释放的 Image。
+        Image? newPrimary = LoadCurrentImage(snapshot.Primary, out string? primaryError);
+        Image? newClock = LoadCurrentImage(snapshot.Clock, out string? clockError);
+        Image? newPassword = LoadCurrentImage(snapshot.Password, out string? passwordError);
+
+        Image? oldPrimary = _currentPrimaryImage;
+        Image? oldClock = _currentClockImage;
+        Image? oldPassword = _currentPasswordImage;
+
+        _currentSnapshot = snapshot;
+        _currentPrimaryImage = newPrimary;
+        _currentClockImage = newClock;
+        _currentPasswordImage = newPassword;
+        _currentPrimaryError = primaryError;
+        _currentClockError = clockError;
+        _currentPasswordError = passwordError;
+
+        bool any = snapshot.Primary.HasImage || snapshot.Clock.HasImage || snapshot.Password.HasImage;
+        _primaryPreview.EmptyText = snapshot.IsTemporary ? "临时模式不读取主屏" : "未读到主屏锁屏图";
+        _secondaryPreview.EmptyText = "未读到时钟阶段图片";
+        _secondaryPasswordPreview.EmptyText = "未读到密码框阶段图片";
+        _imageName.Text = any ? "当前配置（只读）" : "未读到当前配置";
+        _imageMeta.Text = any
+            ? "以下是系统当前配置；选择新图片后才进入「待应用」并允许写入"
+            : "没有读到可显示的当前配置；仍可选择新图片";
+
+        UpdateConfigStatus();
+        UpdatePreviewContent();
+        UpdateOutputPath();
+        UpdateActionState();
+        ApplySettledLayout();
+
+        oldPrimary?.Dispose();
+        oldClock?.Dispose();
+        oldPassword?.Dispose();
+
+        bool problem = snapshot.Primary.Error is not null
+            || snapshot.Clock.Error is not null
+            || snapshot.Password.Error is not null
+            || primaryError is not null
+            || clockError is not null
+            || passwordError is not null;
+        SetStatus(
+            snapshot.IsTemporary
+                ? "已读取临时配置（主屏不读取）；选择新图片后可应用。"
+                : any
+                    ? "已读取当前配置（只读）；选择新图片后可应用。"
+                    : "没有读到当前配置；请选择新图片或检查组件配置。",
+            problem && !snapshot.IsTemporary ? StatusTone.Warning : StatusTone.Idle);
+    }
+
+    private static Image? LoadCurrentImage(CurrentStageConfig stage, out string? error)
+    {
+        error = null;
+        if (!stage.HasImage)
+        {
+            if (!string.IsNullOrWhiteSpace(stage.Error))
+            {
+                error = stage.Error;
+            }
+            return null;
+        }
+
+        string path = stage.ImagePath!;
+        if (!File.Exists(path))
+        {
+            error = "文件不存在：" + path;
+            return null;
+        }
+
+        try
+        {
+            return WallpaperFit.LoadUnlocked(path);
+        }
+        catch (Exception ex)
+        {
+            error = "读取失败：" + ex.Message;
+            return null;
+        }
+    }
+
+    private void UpdateConfigStatus()
+    {
+        if (_currentSnapshot is null)
+        {
+            _configStatus.Text = _hasPendingSelection
+                ? "当前配置：本次直接打开待应用图片，未读取系统当前配置。"
+                : "当前配置：尚未读取。";
+            return;
+        }
+
+        var lines = new List<string>();
+        lines.Add("主屏：" + DescribeStage(_currentSnapshot.Primary, _currentPrimaryError));
+        lines.Add("副屏时钟：" + DescribeStage(_currentSnapshot.Clock, _currentClockError));
+        lines.Add("密码框：" + DescribeStage(_currentSnapshot.Password, _currentPasswordError));
+
+        if (_currentSnapshot.SourceMismatch
+            && _currentClockImage is not null
+            && _currentPasswordImage is not null)
+        {
+            lines.Add("注意：副屏两阶段当前不是同一张原图，已分别显示；应用后会统一为待应用原图。");
+        }
+        if (_currentPasswordImage is not null && _secondary is not null
+            && (_currentPasswordImage.Width != _secondary.Width || _currentPasswordImage.Height != _secondary.Height))
+        {
+            lines.Add($"注意：密码框图片为 {_currentPasswordImage.Width}×{_currentPasswordImage.Height}，"
+                + $"与副屏 {_secondary.Width}×{_secondary.Height} 不一致。");
+        }
+        if (_hasPendingSelection && _imagePath is not null)
+        {
+            lines.Add("待应用：" + Path.GetFileName(_imagePath) + "（尚未写入）");
+        }
+
+        _configStatus.Text = string.Join(Environment.NewLine, lines);
+        _toolTip.SetToolTip(_configStatus, BuildConfigTooltip());
+    }
+
+    private string BuildConfigTooltip()
+    {
+        if (_currentSnapshot is null)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        AddTooltip(parts, "主屏", _currentSnapshot.Primary.ImagePath);
+        AddTooltip(parts, "时钟", _currentSnapshot.Clock.ImagePath);
+        AddTooltip(parts, "密码框", _currentSnapshot.Password.ImagePath);
+        return string.Join(Environment.NewLine, parts);
+
+        static void AddTooltip(List<string> target, string label, string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                target.Add(label + "：" + path);
+            }
+        }
+    }
+
+    private static string DescribeStage(CurrentStageConfig stage, string? loadError)
+    {
+        if (!string.IsNullOrWhiteSpace(stage.Error))
+        {
+            return stage.Error!;
+        }
+        if (!stage.HasImage)
+        {
+            return "未配置";
+        }
+        if (!string.IsNullOrWhiteSpace(loadError))
+        {
+            return loadError!.StartsWith("文件不存在：", StringComparison.Ordinal)
+                ? "文件不存在：" + Path.GetFileName(stage.ImagePath)
+                : loadError!;
+        }
+
+        string name = Path.GetFileName(stage.ImagePath!);
+        return string.IsNullOrWhiteSpace(stage.Source) ? name : $"{name}（{stage.Source}）";
+    }
+
     private void UpdatePreviewContent()
     {
-        _primaryPreview.SetContent(_sourceImage, null);
-        _secondaryPreview.SetContent(_secondary is null ? null : _sourceImage, _secondary is null ? null : _fittedImage);
+        _fitHint.Visible = _hasPendingSelection;
+        if (_hasPendingSelection && _sourceImage is not null)
+        {
+            _primaryPreview.Badge = "待应用 · 原图";
+            _secondaryPreview.Badge = "待应用 · 裁切副本";
+            _primaryPreview.SetContent(_sourceImage, null);
+            _secondaryPreview.SetContent(_secondary is null ? null : _sourceImage, _secondary is null ? null : _fittedImage);
+            ShowSecondaryPasswordPreview(false);
+            return;
+        }
+
+        _primaryPreview.Badge = _currentPrimaryImage is not null
+            ? "当前配置"
+            : _currentSnapshot?.IsTemporary == true ? "临时跳过" : "未读到";
+        _primaryPreview.SetContent(_currentPrimaryImage, null);
+
+        bool showTwo = _currentSnapshot?.StagesDiffer == true;
+        _secondaryPreview.Badge = _currentSnapshot is null
+            ? "未读到"
+            : showTwo ? "当前 · 时钟阶段" : "当前配置";
+        _secondaryPreview.SetContent(_currentClockImage, null);
+
+        _secondaryPasswordPreview.Badge = "当前 · 密码框阶段";
+        _secondaryPasswordPreview.SetContent(null, _currentPasswordImage);
+        ShowSecondaryPasswordPreview(showTwo);
+    }
+
+    private void ShowSecondaryPasswordPreview(bool show)
+    {
+        _secondaryPasswordPreview.Visible = show;
+        _secondaryStageRow.SetColumnSpan(_secondaryPreview, show ? 1 : 2);
+        if (_secondaryStageRow.ColumnStyles.Count >= 2)
+        {
+            _secondaryStageRow.ColumnStyles[0].Width = show ? 50F : 100F;
+            _secondaryStageRow.ColumnStyles[1].Width = show ? 50F : 0F;
+        }
+        _secondaryStageRow.PerformLayout();
     }
 
     private void UpdateOutputPath()
@@ -983,7 +1276,7 @@ public sealed class MainForm : Form
 
         if (_imagePath is null)
         {
-            _outputPath.Text = "副屏裁切输出：选择图片后生成（文件名含原图指纹，换图不覆盖旧文件）";
+            _outputPath.Text = "副屏裁切输出：当前配置只读，选择新图片后才生成";
             _toolTip.SetToolTip(_outputPath, string.Empty);
             return;
         }
@@ -1053,19 +1346,22 @@ public sealed class MainForm : Form
         _sourceImage?.Dispose();
         _sourceImage = loaded;
         _imagePath = Path.GetFullPath(path);
+        _hasPendingSelection = true;
+        _configReadGeneration++;
 
-        _imageName.Text = Path.GetFileName(_imagePath);
+        _imageName.Text = "待应用：" + Path.GetFileName(_imagePath);
         _toolTip.SetToolTip(_imageName, _paths.Format(_imagePath));
 
         long bytes = new FileInfo(_imagePath).Length;
         _imageMeta.Text =
-            $"{_sourceImage.Width} × {_sourceImage.Height} · {AspectText.Format(_sourceImage.Width, _sourceImage.Height)} · {FormatSize(bytes)}";
+            $"{_sourceImage.Width} × {_sourceImage.Height} · {AspectText.Format(_sourceImage.Width, _sourceImage.Height)} · {FormatSize(bytes)} · 尚未写入";
 
         RegenerateFitted();
         UpdatePreviewContent();
         UpdateOutputPath();
+        UpdateConfigStatus();
         UpdateActionState();
-        SetStatus($"已载入 {Path.GetFileName(_imagePath)}，确认预览后点「应用到双屏」。");
+        SetStatus($"已载入 {Path.GetFileName(_imagePath)}（待应用，尚未写入），确认预览后点「应用到双屏」。");
 
         // 选图后文件名、尺寸、输出路径都会变，底部卡片随之变高；
         // 这里补一次停稳布局，让预览让出空间，避免把底部卡片挤出视口。
@@ -1412,7 +1708,22 @@ public sealed class MainForm : Form
         _sourceImage = null;
         _fittedImage?.Dispose();
         _fittedImage = null;
+        DisposeCurrentImages();
         _primaryPreview.SetContent(null, null);
         _secondaryPreview.SetContent(null, null);
+        _secondaryPasswordPreview.SetContent(null, null);
+    }
+
+    private void DisposeCurrentImages()
+    {
+        _currentPrimaryImage?.Dispose();
+        _currentPrimaryImage = null;
+        _currentClockImage?.Dispose();
+        _currentClockImage = null;
+        _currentPasswordImage?.Dispose();
+        _currentPasswordImage = null;
+        _currentPrimaryError = null;
+        _currentClockError = null;
+        _currentPasswordError = null;
     }
 }

@@ -25,6 +25,9 @@ public sealed record PrimarySetResult(PrimarySetState State, string Message, str
     public bool IsError => State == PrimarySetState.Error;
 }
 
+/// <summary>主屏锁屏图的只读结果。Path 为空表示没有读到本地文件。</summary>
+public sealed record PrimaryReadResult(bool Ok, string? Path, string Detail);
+
 /// <summary>
 /// 主屏锁屏图：调用 Windows.System.UserProfile.LockScreen。
 ///
@@ -63,6 +66,46 @@ public static class PrimaryLockScreen
     }
 
     public static PrimarySetResult Probe() => ProbeAsync().GetAwaiter().GetResult();
+
+    /// <summary>
+    /// 只读读取当前主屏锁屏图，不调用任何写入接口。
+    /// 没有设置图片、接口不可用、路径不是本地文件都如实返回，供界面显示“当前配置”。
+    /// </summary>
+    public static async Task<PrimaryReadResult> ReadCurrentImageAsync()
+    {
+        try
+        {
+            return await Task.Run(() =>
+            {
+                Uri? current = LockScreen.OriginalImageFile;
+                if (current is null)
+                {
+                    return new PrimaryReadResult(true, null, "当前没有设置锁屏图。");
+                }
+
+                string? localPath = null;
+                try
+                {
+                    localPath = current.LocalPath;
+                }
+                catch
+                {
+                    // 非文件 URI（例如主题包）没有本地路径。
+                }
+
+                return string.IsNullOrWhiteSpace(localPath)
+                    ? new PrimaryReadResult(true, null, "当前锁屏图不是本地文件：" + current)
+                    : new PrimaryReadResult(true, localPath, "当前：" + localPath);
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new PrimaryReadResult(
+                false,
+                null,
+                $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// 把主屏锁屏图设置为指定原图。调用完成后读回 OriginalImageFile，

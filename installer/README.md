@@ -46,6 +46,18 @@
    - 提权端核对 SID、启动项目标、进程路径与属主，全部一致才算通过。
 6. 就绪检查并写报告。
 
+## 启动只读恢复（界面）
+
+主界面启动时只读读取当前配置，不写系统设置、不生成裁切图、不弹 UAC、不重启组件：
+
+- 主屏：`Windows.System.UserProfile.LockScreen.OriginalImageFile`；
+- 副屏时钟：Microzello 的 `PerMonitorImages[当前显示器]`，没有条目时回落 `DefaultImagePath`；
+- 密码框：VoidVolker 按 `wallpaperMode` 取 `one` 的 `wallpaper` 或 `multiple` 的 `screens` 对应条目。
+
+能读到的图片标为「当前配置」；手动选图、拖图或 `--image` 标为「待应用」，不点应用不写入。
+副屏两阶段会分别预览；文件缺失、读取失败、两阶段不是同一张原图都会如实提示。
+`--config-root` 临时模式不读取真实主屏，只读临时目录里的两份配置。
+
 ## 托盘集成（本次修复）
 
 Microzello 的托盘不再承担壁纸设置或预览：
