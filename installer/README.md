@@ -8,7 +8,7 @@
 | 内容 | 来源 / 版本 | 说明 |
 |---|---|---|
 | 主程序 | 当前仓库提交，自包含单文件 | 不依赖机器上的 .NET |
-| Microzello | 上游提交 `f00973029b9195766e02167783a4f2e4f6422ef0` + `installer\patches\microzello-tray.patch` | 仅把目标框架改为 `net10.0-windows`，并加入托盘集成；FileVersion `1.0.1.994` |
+| Microzello | 上游提交 `f00973029b9195766e02167783a4f2e4f6422ef0` + `installer\patches\microzello-tray.patch` | 仅把目标框架改为 `net10.0-windows`，并加入托盘集成；FileVersion `1.0.1.995` |
 | VoidVolker | 标签 `1.0.1.993`（提交 `12e69edb…`） | `LockScreen` / `Wallpaper` / `Lib` 用 .NET 10 重建；`LogonService` 取自官方 7z（上游未公开其源码） |
 | .NET 10 Desktop Runtime | `10.0.15` x64 | Microsoft 签名；仅在本机缺少 `Microsoft.WindowsDesktop.App 10.x` 时安装 |
 
@@ -25,9 +25,9 @@
 1. 校验 Windows 11 x64、管理员权限、`checksums.sha256`（33 个文件）。
 2. 缺少 `Microsoft.WindowsDesktop.App 10.x` 时静默安装随包的 .NET 10 Desktop Runtime。
 3. **Microzello**
-   - 已有签名有效、`runtimeconfig` 为 `net10.0` 且 FileVersion ≥ `1.0.1.994` 的安装：
+   - 已有签名有效、`runtimeconfig` 为 `net10.0` 且 FileVersion ≥ `1.0.1.995` 的安装：
      复用，不重签、不动配置。
-   - 版本低于 `1.0.1.994`（例如旧包只有托盘预览），或签名/runtimeconfig 不满足：
+   - 版本低于 `1.0.1.995`（例如旧包只有托盘预览），或签名/runtimeconfig 不满足：
      结束旧进程、备份目录、复制新载荷；生成/复用本机代码签名证书，
      导入 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`，重新签名并验证 `Valid`。
 4. **VoidVolker**
@@ -83,7 +83,7 @@ Microzello 的托盘不再承担壁纸设置或预览：
 
 1. 克隆/检出两个固定提交并校验 HEAD；
 2. 在干净检出的 Microzello 上应用 `installer\patches\microzello-tray.patch`，
-   再校验 FileVersion 为 `1.0.1.994`（补丁丢失会直接构建失败）；
+   再校验 FileVersion 为 `1.0.1.995`（补丁丢失会直接构建失败）；
 3. 校验官方 VoidVolker 7z 的 SHA-256 后再解包；
 4. 用 .NET 10 重建 Microzello 与 VoidVolker；
 5. 组装 `work\offline-installer\payload`，生成 `checksums.sha256`；

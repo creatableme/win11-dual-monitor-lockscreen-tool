@@ -182,7 +182,7 @@ foreach ($required in @(
 $voidVersion = (Get-Item (Join-Path $voidOut 'LockScreen.exe')).VersionInfo.FileVersion
 if ($voidVersion -ne '1.0.1.993') { throw "Unexpected VoidVolker version: $voidVersion" }
 $microVersion = (Get-Item (Join-Path $microOut 'LockScreenWallpaper.exe')).VersionInfo.FileVersion
-if ($microVersion -ne '1.0.1.994') { throw "Unexpected Microzello tray version: $microVersion (patch not applied?)" }
+if ($microVersion -ne '1.0.1.995') { throw "Unexpected Microzello tray version: $microVersion (patch not applied?)" }
 $microRuntime = Get-Content (Join-Path $microOut 'LockScreenWallpaper.runtimeconfig.json') -Raw
 if ($microRuntime -notmatch '"tfm":\s*"net10\.0"') { throw 'Microzello is not a net10.0 build.' }
 $voidRuntime = Get-Content (Join-Path $voidOut 'LockScreen.runtimeconfig.json') -Raw

@@ -1,5 +1,5 @@
 diff --git a/src/LockScreenWallpaper/LockScreenWallpaper.csproj b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
-index 7626b0c..ca58a17 100644
+index 7626b0c..0b926a7 100644
 --- a/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 +++ b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 @@ -2,7 +2,7 @@
@@ -16,9 +16,9 @@ index 7626b0c..ca58a17 100644
      <ApplicationManifest>app.manifest</ApplicationManifest>
      <InvariantGlobalization>true</InvariantGlobalization>
 +    <!-- DualLockScreen 托盘集成版本：安装器用 FileVersion 判断是否需要升级。 -->
-+    <Version>1.0.1.994</Version>
-+    <AssemblyVersion>1.0.1.994</AssemblyVersion>
-+    <FileVersion>1.0.1.994</FileVersion>
++    <Version>1.0.1.995</Version>
++    <AssemblyVersion>1.0.1.995</AssemblyVersion>
++    <FileVersion>1.0.1.995</FileVersion>
    </PropertyGroup>
  
  </Project>
@@ -47,13 +47,14 @@ index e762277..7130975 100644
                  overlay.Dispose();
              }
 diff --git a/src/LockScreenWallpaper/TrayApplicationContext.cs b/src/LockScreenWallpaper/TrayApplicationContext.cs
-index c92c288..2a29f94 100644
+index c92c288..4042c1e 100644
 --- a/src/LockScreenWallpaper/TrayApplicationContext.cs
 +++ b/src/LockScreenWallpaper/TrayApplicationContext.cs
-@@ -1,42 +1,40 @@
+@@ -1,42 +1,54 @@
  using Microsoft.Win32;
  using System.Diagnostics;
 +using System.Drawing;
++using System.Runtime.InteropServices;
  
  namespace LockScreenWallpaper;
  
@@ -71,6 +72,19 @@ index c92c288..2a29f94 100644
 -    private const string RunValueName = "LockScreenWallpaper";
 +    private const string InstallKeyPath = @"SOFTWARE\DualLockScreen";
 +    private const string GuiPathValueName = "GuiPath";
++    private const string GuiWindowTitle = "Windows 11 双屏锁屏壁纸";
++
++    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
++    private static extern IntPtr FindWindow(string? className, string windowName);
++
++    [DllImport("user32.dll")]
++    private static extern bool IsIconic(IntPtr hWnd);
++
++    [DllImport("user32.dll")]
++    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
++
++    [DllImport("user32.dll")]
++    private static extern bool SetForegroundWindow(IntPtr hWnd);
  
      private readonly Stopwatch _sinceLastEvent = Stopwatch.StartNew();
      private readonly NotifyIcon _trayIcon;
@@ -105,7 +119,7 @@ index c92c288..2a29f94 100644
  
          SystemEvents.SessionSwitch += OnSessionSwitch;
      }
-@@ -45,101 +43,98 @@ internal sealed class TrayApplicationContext : ApplicationContext
+@@ -45,101 +57,150 @@ internal sealed class TrayApplicationContext : ApplicationContext
      {
          var menu = new ContextMenuStrip();
  
@@ -127,13 +141,9 @@ index c92c288..2a29f94 100644
 -        var logItem = new ToolStripMenuItem("Open event log");
 -        logItem.Click += (_, _) => OpenEventLog();
 -        menu.Items.Add(logItem);
-+        var openItem = new ToolStripMenuItem("打开主界面");
-+        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-+        openItem.Click += (_, _) => OpenMainWindow();
-+        menu.Items.Add(openItem);
- 
-         menu.Items.Add(new ToolStripSeparator());
- 
+-
+-        menu.Items.Add(new ToolStripSeparator());
+-
 -        var startupItem = new ToolStripMenuItem("Start with Windows")
 -        {
 -            CheckOnClick = true,
@@ -141,9 +151,13 @@ index c92c288..2a29f94 100644
 -        };
 -        startupItem.Click += (_, _) => SetStartupEnabled(startupItem.Checked);
 -        menu.Items.Add(startupItem);
--
--        menu.Items.Add(new ToolStripSeparator());
--
++        var openItem = new ToolStripMenuItem("打开主界面");
++        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
++        openItem.Click += (_, _) => OpenMainWindow();
++        menu.Items.Add(openItem);
+ 
+         menu.Items.Add(new ToolStripSeparator());
+ 
 -        var exitItem = new ToolStripMenuItem("Exit");
 +        var exitItem = new ToolStripMenuItem("退出后台");
          exitItem.Click += (_, _) => ExitApplication();
@@ -187,15 +201,6 @@ index c92c288..2a29f94 100644
      {
 -        var path = PromptForImage();
 -        if (path is null) return;
--
--        _settings.DefaultImagePath = path;
--        _settings.Save();
--    }
--
--    private void SetPerMonitorImage(string deviceName)
--    {
--        var path = PromptForImage();
--        if (path is null) return;
 +        string? guiPath = ResolveGuiPath();
 +        if (guiPath is null)
 +        {
@@ -207,45 +212,108 @@ index c92c288..2a29f94 100644
 +            return;
 +        }
  
+-        _settings.DefaultImagePath = path;
+-        _settings.Save();
++        // 等右键菜单完全关闭再置前：否则菜单宿主窗口会在 SetForegroundWindow
++        // 之后重新拿到前台，界面看起来“打开了但没到最前面”。
++        Schedule(180, () =>
++        {
++            if (_exiting)
++            {
++                return;
++            }
++
++            IntPtr existing = FindWindow(null, GuiWindowTitle);
++            if (existing != IntPtr.Zero)
++            {
++                ActivateWindow(existing);
++                return;
++            }
++
++            try
++            {
++                // 通过 Explorer 启动，避免把本进程的 uiAccess 令牌继承给界面进程；
++                // 界面以普通用户权限运行，不会触发 UAC。若界面已打开，由它的
++                // 单实例逻辑恢复并激活，不会再建第二个窗口。
++                Process.Start(new ProcessStartInfo
++                {
++                    FileName = "explorer.exe",
++                    Arguments = "\"" + guiPath + "\"",
++                    UseShellExecute = false,
++                    CreateNoWindow = true,
++                });
++                Log.Write($"Open main window: {guiPath}");
++
++                // 新进程启动需要一点时间；再按窗口句柄补一次置前。
++                Schedule(700, () =>
++                {
++                    if (_exiting)
++                    {
++                        return;
++                    }
++                    IntPtr hwnd = FindWindow(null, GuiWindowTitle);
++                    if (hwnd != IntPtr.Zero)
++                    {
++                        ActivateWindow(hwnd);
++                    }
++                });
++            }
++            catch (Exception ex)
++            {
++                Log.Write($"Failed to open main window: {ex}");
++                MessageBox.Show(
++                    "打开主界面失败：" + ex.Message,
++                    "锁屏壁纸后台",
++                    MessageBoxButtons.OK,
++                    MessageBoxIcon.Warning);
++            }
++        });
+     }
+ 
+-    private void SetPerMonitorImage(string deviceName)
++    private void Schedule(int milliseconds, Action action)
+     {
+-        var path = PromptForImage();
+-        if (path is null) return;
+-
 -        _settings.PerMonitorImages[deviceName] = path;
 -        _settings.Save();
-+        try
++        var timer = new System.Windows.Forms.Timer { Interval = milliseconds };
++        timer.Tick += (_, _) =>
 +        {
-+            // 通过 Explorer 启动，避免把本进程的 uiAccess 令牌继承给界面进程；
-+            // 界面以普通用户权限运行，不会触发 UAC。若界面已打开，由它的
-+            // 单实例逻辑恢复并激活，不会再建第二个窗口。
-+            Process.Start(new ProcessStartInfo
-+            {
-+                FileName = "explorer.exe",
-+                Arguments = "\"" + guiPath + "\"",
-+                UseShellExecute = false,
-+                CreateNoWindow = true,
-+            });
-+            Log.Write($"Open main window: {guiPath}");
-+        }
-+        catch (Exception ex)
-+        {
-+            Log.Write($"Failed to open main window: {ex}");
-+            MessageBox.Show(
-+                "打开主界面失败：" + ex.Message,
-+                "锁屏壁纸后台",
-+                MessageBoxButtons.OK,
-+                MessageBoxIcon.Warning);
-+        }
++            timer.Stop();
++            timer.Dispose();
++            action();
++        };
++        timer.Start();
      }
  
 -    private static string? PromptForImage()
-+    private static string? ResolveGuiPath()
++    private static void ActivateWindow(IntPtr hwnd)
      {
 -        using var dialog = new OpenFileDialog
-+        try
++        if (IsIconic(hwnd))
          {
 -            Filter = "Image files|*.jpg;*.jpeg;*.png;*.bmp|All files|*.*",
 -            Title = "Choose a wallpaper image",
 -        };
 -
 -        return dialog.ShowDialog() == DialogResult.OK ? dialog.FileName : null;
--    }
++            ShowWindow(hwnd, 9); // SW_RESTORE
++        }
++        SetForegroundWindow(hwnd);
+     }
+ 
+-    /// <summary>Lets the user see the overlay without actually locking the workstation.</summary>
+-    private void PreviewOverlays()
++    private static string? ResolveGuiPath()
+     {
+-        _settings = AppSettings.Load();
+-        _overlayManager.ShowAll(_settings);
+-        _previewTimer.Stop();
+-        _previewTimer.Start();
++        try
++        {
 +            using var key = Registry.LocalMachine.OpenSubKey(InstallKeyPath);
 +            if (key?.GetValue(GuiPathValueName) is string configured
 +                && !string.IsNullOrWhiteSpace(configured)
@@ -258,14 +326,7 @@ index c92c288..2a29f94 100644
 +        {
 +            // 读不到注册表时退回默认安装路径。
 +        }
- 
--    /// <summary>Lets the user see the overlay without actually locking the workstation.</summary>
--    private void PreviewOverlays()
--    {
--        _settings = AppSettings.Load();
--        _overlayManager.ShowAll(_settings);
--        _previewTimer.Stop();
--        _previewTimer.Start();
++
 +        string fallback = Path.Combine(
 +            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
 +            "DualLockScreen",
@@ -274,7 +335,7 @@ index c92c288..2a29f94 100644
      }
  
      private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
-@@ -153,53 +148,44 @@ internal sealed class TrayApplicationContext : ApplicationContext
+@@ -153,53 +214,44 @@ internal sealed class TrayApplicationContext : ApplicationContext
              case SessionSwitchReason.SessionLock:
                  _settings = AppSettings.Load();
                  _overlayManager.ShowAll(_settings);
@@ -294,7 +355,8 @@ index c92c288..2a29f94 100644
      }
  
 -    private static void OpenEventLog()
--    {
++    private void HideOverlays(string reason)
+     {
 -        if (!File.Exists(Log.FilePath))
 -        {
 -            MessageBox.Show(
@@ -306,18 +368,17 @@ index c92c288..2a29f94 100644
 -        }
 -
 -        Process.Start(new ProcessStartInfo(Log.FilePath) { UseShellExecute = true });
--    }
--
--    private static bool IsStartupEnabled()
-+    private void HideOverlays(string reason)
-     {
--        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
--        return key?.GetValue(RunValueName) is not null;
 +        int before = _overlayManager.Count;
 +        _overlayManager.HideAll();
 +        Log.Write($"  overlay hidden ({before} closed, reason={reason})");
      }
  
+-    private static bool IsStartupEnabled()
+-    {
+-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+-        return key?.GetValue(RunValueName) is not null;
+-    }
+-
 -    private static void SetStartupEnabled(bool enabled)
 +    private void ExitApplication()
      {
