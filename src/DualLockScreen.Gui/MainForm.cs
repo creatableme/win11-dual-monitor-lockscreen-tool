@@ -34,6 +34,13 @@ public sealed class MainForm : Form
     private int _configReadGeneration;
     private bool _startupReady;
 
+    /// <summary>上一轮副屏返回 Cancelled：本轮已整体结束，主屏「未尝试」，不进入重试模式。</summary>
+    private bool _lastPassCancelled;
+
+    // 仅验证用：一轮部分成功后自动只给未完成的一侧改选一次，模拟用户点该屏「换图」。
+    private bool _reselectAfterPass;
+    private bool _testReselectDone;
+
     // 启动首次读回时，若主屏与副屏本来就是两张不同图，自动落在「分别设置」；
     // 用户之后手动切换模式就不再自动改，避免和用户意图打架。
     private bool _allowStartupModeDetect = true;
@@ -111,7 +118,8 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 单屏的一次选图。Path/Image 是待应用内容；Applied 与 NeedsRetry 记录本次应用的分屏结果。
+    /// 单屏的一次选图。Path/Image 是待应用内容；Applied 与 NeedsRetry 记录本轮应用的分屏结果。
+    /// Done 表示这一屏已经成功写入、退出待写清单：不再参与后续写入，但保留实际图片供预览。
     /// 两屏各持一份，避免「同图模式」下任何一侧的状态被另一侧覆盖。
     /// </summary>
     private sealed class ScreenSelection
@@ -122,10 +130,18 @@ public sealed class MainForm : Form
         public bool HasPending;
         public bool Applied;
         public bool NeedsRetry;
+        public bool Done;
         public string? LastAppliedPath;
         public int Attempts;
 
-        public bool Done => Applied && !NeedsRetry;
+        /// <summary>本轮写入成功：退出待写清单，保留 Path/Image 作为实际预览。</summary>
+        public void MarkDone()
+        {
+            HasPending = false;
+            Applied = true;
+            NeedsRetry = false;
+            Done = true;
+        }
 
         public void ClearPending()
         {
@@ -135,6 +151,7 @@ public sealed class MainForm : Form
             HasPending = false;
             Applied = false;
             NeedsRetry = false;
+            Done = false;
             Attempts = 0;
         }
     }
@@ -171,7 +188,7 @@ public sealed class MainForm : Form
     {
         _options = options;
         _context = new ConfigContext(options.ConfigRoot, options.PrimaryStatePath);
-        _applyService = new ApplyService(_context);
+        _applyService = CreateApplyService(options);
         _paths = new PathDisplay(options.DemoPaths, _context.RootOverride);
 
         Text = "双屏锁屏壁纸";
@@ -202,6 +219,26 @@ public sealed class MainForm : Form
         DragEnter += OnDragEnter;
         DragDrop += OnDragDrop;
         FormClosed += (_, _) => DisposeImages();
+    }
+
+    /// <summary>
+    /// 正式运行一律使用真实提权链路。只有「临时配置 + 显式 --test-elevation」才注入模拟替身，
+    /// 用于验收拒绝 UAC、回滚异常、副屏首次失败等分支；生产模式不受这些开关影响。
+    /// </summary>
+    private ApplyService CreateApplyService(CliOptions options)
+    {
+        if (!_context.IsTemporary || string.IsNullOrWhiteSpace(options.ElevationTestMode))
+        {
+            return new ApplyService(_context);
+        }
+
+        return options.ElevationTestMode switch
+        {
+            "cancel-rollback-fail" => new ApplyService(
+                _context, new CancelWithRollbackFailureRunner(_context.MicrozelloConfigPath), _ => true),
+            "fail-once" => new ApplyService(_context, new FailOnceElevationRunner(_context), _ => true),
+            _ => new ApplyService(_context, new CancelElevationRunner(), _ => true),
+        };
     }
 
     /// <summary>
@@ -1681,15 +1718,31 @@ public sealed class MainForm : Form
 
     private void UpdateConfigStatus()
     {
-        if (_primarySel.NeedsRetry || _secondarySel.NeedsRetry)
+        if (_lastPassCancelled)
         {
-            // 部分成功：启动时的旧快照已经不代表现状，按屏如实列出，不合并成一句话。
+            // 取消后启动时的旧快照仍有效，但本轮结论必须单独写明：主屏未尝试。
+            _configStatus.Text = string.Join(Environment.NewLine, new[]
+            {
+                "副屏：已取消，未写入（回滚结果见提示）",
+                "主屏：未尝试，未调用接口",
+                "本次操作已结束；待应用选图保留，可重新点「应用」。",
+            });
+            _toolTip.SetToolTip(_configStatus, BuildPendingTooltip());
+            return;
+        }
+
+        if (_primarySel.NeedsRetry || _secondarySel.NeedsRetry
+            || _primarySel.Done || _secondarySel.Done)
+        {
+            // 一轮结束后启动时的旧快照已经不代表现状，按屏如实列出，不合并成一句话。
             var results = new List<string>
             {
                 "主屏：" + DescribePendingResult(_primarySel),
                 "副屏：" + DescribePendingResult(_secondarySel),
-                "已成功的一侧保持已应用结果；点「重试未完成」只重试另一侧。",
             };
+            results.Add(_primarySel.NeedsRetry || _secondarySel.NeedsRetry
+                ? "已成功的一侧保持已应用结果；点「重试未完成」只重试另一侧，或只给该侧「换图」。"
+                : "已写入的一侧退出待写清单，预览按实际图片显示。");
             _configStatus.Text = string.Join(Environment.NewLine, results);
             _toolTip.SetToolTip(_configStatus, BuildPendingTooltip());
             return;
@@ -1735,13 +1788,22 @@ public sealed class MainForm : Form
 
     private static string DescribePendingResult(ScreenSelection selection)
     {
-        if (selection.Applied)
+        if (selection.Done)
         {
-            return "本次图片已写入" + (selection.Path is null ? string.Empty : "（" + Path.GetFileName(selection.Path) + "）");
+            return "本次图片已写入、退出待写清单"
+                + (selection.Path is null ? string.Empty : "（" + Path.GetFileName(selection.Path) + "）");
         }
         if (selection.NeedsRetry)
         {
             return "本次未成功，待重试" + (selection.Path is null ? string.Empty : "（" + Path.GetFileName(selection.Path) + "）");
+        }
+        if (selection.HasPending)
+        {
+            return "待应用：" + (selection.Path is null ? "未命名图片" : Path.GetFileName(selection.Path)) + "（尚未写入）";
+        }
+        if (selection.Applied)
+        {
+            return "本次图片已写入" + (selection.Path is null ? string.Empty : "（" + Path.GetFileName(selection.Path) + "）");
         }
         return "保持当前，不写入";
     }
@@ -1749,13 +1811,21 @@ public sealed class MainForm : Form
     private string BuildPendingTooltip()
     {
         var parts = new List<string>();
-        if (_primarySel.Path is not null)
+        if (_primarySel.HasPending && _primarySel.Path is not null)
         {
             parts.Add("主屏待应用：" + _paths.Format(_primarySel.Path));
         }
-        if (_secondarySel.Path is not null)
+        if (_secondarySel.HasPending && _secondarySel.Path is not null)
         {
             parts.Add("副屏待应用：" + _paths.Format(_secondarySel.Path));
+        }
+        if (_primarySel.Done && _primarySel.Path is not null)
+        {
+            parts.Add("主屏已应用（不重写）：" + _paths.Format(_primarySel.Path));
+        }
+        if (_secondarySel.Done && _secondarySel.Path is not null)
+        {
+            parts.Add("副屏已应用（不重写）：" + _paths.Format(_secondarySel.Path));
         }
         return string.Join(Environment.NewLine, parts);
     }
@@ -1813,6 +1883,18 @@ public sealed class MainForm : Form
     /// <summary>主屏预览只看主屏自己的待应用状态，不受副屏选图影响。</summary>
     private void UpdatePrimaryPreviewContent()
     {
+        // 本轮已写入：不再是待应用项，但预览继续显示这次真正写入的图片，
+        // 不回退到启动时的旧快照。
+        if (_primarySel.Done && _primarySel.Image is not null)
+        {
+            _primaryState.Text = "当前壁纸";
+            _primaryState.ForeColor = UiTheme.Subtle;
+            _primaryPreview.SetContent(_primarySel.Image, null);
+            _toolTip.SetToolTip(_primaryState, _primarySel.Path is null ? string.Empty : _paths.Format(_primarySel.Path));
+            _toolTip.SetToolTip(_primaryPreview, _primarySel.Path is null ? string.Empty : _paths.Format(_primarySel.Path));
+            return;
+        }
+
         if (_primarySel.HasPending && _primarySel.Image is not null)
         {
             _primaryState.Text = _primarySel.Applied ? "已应用" : _primarySel.NeedsRetry ? "待重试" : "待应用";
@@ -1844,6 +1926,20 @@ public sealed class MainForm : Form
     /// </summary>
     private void UpdateSecondaryPreviewContent()
     {
+        // 本轮已写入：退出待写清单，时钟与密码框预览仍是这次写入的原图/裁切副本。
+        if (_secondarySel.Done && _secondarySel.Image is not null)
+        {
+            _secondaryState.Text = "当前壁纸";
+            _secondaryState.ForeColor = UiTheme.Subtle;
+            _secondaryPreview.SetContent(_secondarySel.Image, _secondarySel.Fitted);
+            _secondaryPasswordPreview.SetContent(null, _secondarySel.Fitted);
+            _secondaryHint.Text = string.Empty;
+            _secondaryHint.Visible = false;
+            _secondaryPick.Visible = _secondary is not null;
+            _toolTip.SetToolTip(_secondaryState, _secondarySel.Path is null ? string.Empty : _paths.Format(_secondarySel.Path));
+            return;
+        }
+
         if (_secondarySel.HasPending && _secondarySel.Image is not null)
         {
             if (_secondary is null)
@@ -2210,17 +2306,24 @@ public sealed class MainForm : Form
         selection.HasPending = true;
         selection.Applied = false;
         selection.NeedsRetry = false;
+        selection.Done = false;
         selection.Attempts = 0;
     }
 
     private void ResetApplyResults()
     {
-        _primarySel.Applied = false;
-        _primarySel.NeedsRetry = false;
-        _primarySel.Attempts = 0;
-        _secondarySel.Applied = false;
-        _secondarySel.NeedsRetry = false;
-        _secondarySel.Attempts = 0;
+        // 新一轮选图：清掉「待重试 / 已取消」标记；已经成功写入的一侧保持 Done，
+        // 不因为另一侧改选而复活成待写项，也不丢弃它的实际预览。
+        foreach (ScreenSelection selection in new[] { _primarySel, _secondarySel })
+        {
+            if (!selection.Done)
+            {
+                selection.Applied = false;
+            }
+            selection.NeedsRetry = false;
+            selection.Attempts = 0;
+        }
+        _lastPassCancelled = false;
         _applyResults.Visible = false;
     }
 
@@ -2388,13 +2491,21 @@ public sealed class MainForm : Form
         return plan;
     }
 
-    private string DescribeCurrentPrimary() => _currentSnapshot is null
-        ? "未读取到当前配置"
-        : DescribeStage(_currentSnapshot.Primary, _currentPrimaryError);
+    /// <summary>
+    /// 确认框里「保持当前」那一侧的描述。启动时读到的旧快照在一轮成功后已经过期，
+    /// 已写入的一侧直接按本次实际图片描述，避免把旧图说成当前壁纸。
+    /// </summary>
+    private string DescribeCurrentPrimary() => _primarySel.Done && _primarySel.Path is not null
+        ? Path.GetFileName(_primarySel.Path) + "（本次已应用）"
+        : _currentSnapshot is null
+            ? "未读取到当前配置"
+            : DescribeStage(_currentSnapshot.Primary, _currentPrimaryError);
 
-    private string DescribeCurrentSecondary() => _currentSnapshot is null
-        ? "未读取到当前配置"
-        : DescribeStage(_currentSnapshot.Clock, _currentClockError);
+    private string DescribeCurrentSecondary() => _secondarySel.Done && _secondarySel.Path is not null
+        ? Path.GetFileName(_secondarySel.Path) + "（本次已应用）"
+        : _currentSnapshot is null
+            ? "未读取到当前配置"
+            : DescribeStage(_currentSnapshot.Clock, _currentClockError);
 
     /// <summary>
     /// 执行一「轮」写入。两屏结果分开记录：成功的保留，失败/待确认的标成可重试，
@@ -2408,6 +2519,8 @@ public sealed class MainForm : Form
         }
 
         _applying = true;
+        _lastPassCancelled = false;
+        _reselectAfterPass = false;
         _applyButton.Enabled = false;
         _lockButton.Enabled = false;
         UpdateActionState();
@@ -2434,6 +2547,30 @@ public sealed class MainForm : Form
                 }
             }
 
+            // 副屏被取消（例如拒绝 UAC）：本次操作到此结束。
+            // 主屏显示「未尝试」，绝不调用主屏接口，也不进入「重试未完成」模式。
+            // 回滚成功与否按 ApplyOutcome 如实提示，不笼统声称"已恢复"。
+            if (outcome?.Cancelled == true)
+            {
+                _lastPassCancelled = true;
+                _secondarySel.Applied = false;
+                _secondarySel.NeedsRetry = false;
+                if (doPrimary)
+                {
+                    _primarySel.Applied = false;
+                    _primarySel.NeedsRetry = false;
+                }
+
+                UpdateComponentStatus();
+                UpdateOutputPath();
+                ShowCancelledResults(doPrimary, outcome);
+                UpdateConfigStatus();
+                UpdatePreviewContent();
+                SetStatus(BuildCancelledStatus(outcome), StatusTone.Warning);
+                ShowCancelledMessage(doPrimary, outcome);
+                return;
+            }
+
             PrimarySetResult? primary = null;
             if (doPrimary && _primarySel.Path is not null)
             {
@@ -2451,11 +2588,21 @@ public sealed class MainForm : Form
             {
                 _secondarySel.Applied = outcome?.Success == true;
                 _secondarySel.NeedsRetry = !_secondarySel.Applied;
+                if (_secondarySel.Applied)
+                {
+                    // 已写入的一侧退出待写清单：后续改选另一侧时不会把它再写一遍，
+                    // 但保留本次 Image/Fitted 作为实际预览，不回退到启动时的旧图。
+                    _secondarySel.MarkDone();
+                }
             }
             if (doPrimary)
             {
                 _primarySel.Applied = primary?.IsSuccess == true;
                 _primarySel.NeedsRetry = !_primarySel.Applied;
+                if (_primarySel.Applied)
+                {
+                    _primarySel.MarkDone();
+                }
             }
 
             ShowPassResults(doPrimary, doSecondary, outcome, primary);
@@ -2466,12 +2613,14 @@ public sealed class MainForm : Form
             }
             else
             {
-                // 部分成功：不清空待应用图片，成功的那一屏保持结果，只重试未完成的一屏。
+                // 部分成功：成功的那一屏已退出待写清单并保留实际预览；
+                // 只重试未完成的一屏，或只给未完成的一屏「换图」后重新应用。
                 UpdateConfigStatus();
                 UpdatePreviewContent();
                 _imageName.Text = "部分完成：" + BuildPendingName();
-                _imageMeta.Text = "已成功的一侧保持已应用结果；点「重试未完成」只重试另一侧，不会重写已成功的一侧。";
+                _imageMeta.Text = "已成功的一侧保持已应用结果；点「重试未完成」，或只给未成功的一侧「换图」后重新应用。";
                 SetStatus(BuildRetryStatus(), StatusTone.Warning);
+                _reselectAfterPass = true;
             }
 
             ShowPassMessages(doPrimary, doSecondary, outcome, primary);
@@ -2493,15 +2642,99 @@ public sealed class MainForm : Form
                 UseWaitCursor = false;
                 _lockButton.Enabled = true;
                 UpdateActionState();
+                ApplyTestReselection();
             }
         }
+    }
+
+    /// <summary>
+    /// 仅验证用：一轮部分成功后，模拟用户点未完成那一屏的「换图」。
+    /// 调用的是与界面「换图」完全相同的 SelectImage 路径，只执行一次；
+    /// 生产模式、没有 --config-root 时不会触发。
+    /// </summary>
+    private void ApplyTestReselection()
+    {
+        if (!_reselectAfterPass || _testReselectDone || !_context.IsTemporary)
+        {
+            return;
+        }
+
+        _reselectAfterPass = false;
+        _testReselectDone = true;
+        if (!string.IsNullOrWhiteSpace(_options.ReselectPrimaryPath))
+        {
+            LoadImageFor(primary: true, _options.ReselectPrimaryPath!);
+        }
+        else if (!string.IsNullOrWhiteSpace(_options.ReselectSecondaryPath))
+        {
+            LoadImageFor(primary: false, _options.ReselectSecondaryPath!);
+        }
+    }
+
+    /// <summary>副屏取消：主屏明确写「未尝试」，回滚有问题也不粉饰。</summary>
+    private void ShowCancelledResults(bool doPrimary, ApplyOutcome outcome)
+    {
+        bool restoreProblem = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
+        string secondary = restoreProblem
+            ? "副屏：已取消（回滚未完成，需人工检查）"
+            : "副屏：已取消（未写入，配置已恢复）";
+        string primary = doPrimary
+            ? "主屏：未尝试（副屏已取消，未调用接口）"
+            : "主屏：保持当前（未改动）";
+
+        SetApplyResults(secondary, primary, StatusTone.Warning,
+            doPrimary ? StatusTone.Warning : StatusTone.Idle);
+        _primaryApiBadge.Text = doPrimary ? "未尝试" : "保持当前";
+        _primaryApiBadge.ForeColor = doPrimary ? UiTheme.Warning : UiTheme.Idle;
+    }
+
+    private static string BuildCancelledStatus(ApplyOutcome outcome)
+    {
+        bool restoreProblem = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
+        return restoreProblem
+            ? "已取消：未获得管理员授权，本次操作结束；主屏未尝试、未调用接口。副屏回滚未完成，请按提示手动检查。"
+            : "已取消：未获得管理员授权，本次操作结束；主屏未尝试、未调用接口，副屏配置已恢复。可重新点「应用」。";
+    }
+
+    private void ShowCancelledMessage(bool doPrimary, ApplyOutcome outcome)
+    {
+        var messages = new List<string>();
+        if (doPrimary)
+        {
+            messages.Add("副屏被取消，本次操作立即结束：主屏未尝试，未调用主屏接口。");
+        }
+        messages.Add(BuildOutcomeDetail(outcome));
+        messages.AddRange(outcome.Warnings);
+        MessageBox.Show(this, string.Join("\n\n", messages), "应用已取消",
+            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    /// <summary>把回滚结论、未恢复文件、待确认文件、执行步骤原样拼出来，不省略异常。</summary>
+    private static string BuildOutcomeDetail(ApplyOutcome outcome)
+    {
+        string body = outcome.Summary;
+        if (outcome.NotRestored.Count > 0)
+        {
+            body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
+        }
+        if (outcome.NeedsManualCheck.Count > 0)
+        {
+            body += "\n\n以下配置状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
+        }
+        if (outcome.Steps.Count > 0)
+        {
+            body += "\n\n" + string.Join("\n", outcome.Steps);
+        }
+        return body;
     }
 
     private static string ResultLine(string label, bool attempted, ScreenSelection selection, string? detail = null)
     {
         if (!attempted)
         {
-            return label + "：保持当前（未改动）";
+            return label + (selection.Done
+                ? "：保持当前（本次已应用，不重写）"
+                : "：保持当前（未改动）");
         }
         if (selection.Applied)
         {
@@ -2554,20 +2787,7 @@ public sealed class MainForm : Form
         if (doSecondary && outcome is not null && !outcome.Success)
         {
             needsAttention = true;
-            string body = outcome.Summary;
-            if (outcome.NotRestored.Count > 0)
-            {
-                body += "\n\n以下配置未能恢复，请手动检查：\n· " + string.Join("\n· ", outcome.NotRestored);
-            }
-            if (outcome.NeedsManualCheck.Count > 0)
-            {
-                body += "\n\n以下配置状态无法确认，请人工检查：\n· " + string.Join("\n· ", outcome.NeedsManualCheck);
-            }
-            if (outcome.Steps.Count > 0)
-            {
-                body += "\n\n" + string.Join("\n", outcome.Steps);
-            }
-            messages.Add(body);
+            messages.Add(BuildOutcomeDetail(outcome));
         }
 
         if (doPrimary && primary is not null && !primary.IsSuccess)

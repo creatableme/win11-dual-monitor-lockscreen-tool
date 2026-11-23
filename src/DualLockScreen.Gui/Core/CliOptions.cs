@@ -27,6 +27,18 @@ public sealed class CliOptions
     /// <summary>仅验证用：把每次主屏设置调用追加到这个文件，用于确认“只换副屏”没有调用主屏接口。</summary>
     public string? PrimaryCallLogPath { get; private set; }
 
+    /// <summary>
+    /// 仅验证用：临时配置下模拟提权子进程结果，用于界面验收「拒绝 UAC / 回滚失败 / 首次写入失败」。
+    /// 模式：cancel / cancel-rollback-fail / fail-once；不带 --config-root 时忽略。
+    /// </summary>
+    public string? ElevationTestMode { get; private set; }
+
+    /// <summary>仅验证用：部分成功后自动只给主屏改选这张图（走与「换图」相同的 SelectImage 路径）。</summary>
+    public string? ReselectPrimaryPath { get; private set; }
+
+    /// <summary>仅验证用：部分成功后自动只给副屏改选这张图。</summary>
+    public string? ReselectSecondaryPath { get; private set; }
+
     /// <summary>仅验证用：启动时切到「分别设置」模式。</summary>
     public bool TestModeSeparate { get; private set; }
 
@@ -115,6 +127,15 @@ public sealed class CliOptions
                 case "--test-primary-call-log":
                     options.PrimaryCallLogPath = Next(args, ref i);
                     break;
+                case "--test-elevation":
+                    options.ElevationTestMode = Next(args, ref i);
+                    break;
+                case "--test-reselect-primary":
+                    options.ReselectPrimaryPath = Next(args, ref i);
+                    break;
+                case "--test-reselect-secondary":
+                    options.ReselectSecondaryPath = Next(args, ref i);
+                    break;
                 case "--test-mode":
                     options.TestModeSeparate = string.Equals(
                         Next(args, ref i), "separate", StringComparison.OrdinalIgnoreCase);
@@ -182,6 +203,14 @@ public sealed class CliOptions
                                  模拟主屏当前锁屏图，供关闭重开后读回 A/B
           --test-primary-call-log <文件>
                                  仅验证用：记录每次主屏设置调用，确认“只换副屏”没有调用主屏接口
+          --test-elevation <模式>
+                                 仅与 --config-root 同用：模拟提权子进程结果，验证界面状态机。
+                                 模式：cancel（拒绝 UAC）/ cancel-rollback-fail（拒绝且回滚失败）
+                                 / fail-once（首次写入失败、后续成功）；不调用真实提权
+          --test-reselect-primary <图片>
+                                 仅与 --config-root 同用：部分成功后只给主屏改选这张图
+          --test-reselect-secondary <图片>
+                                 仅与 --config-root 同用：部分成功后只给副屏改选这张图
           --test-mode separate   仅与 --config-root 同用：启动时切到「分别设置」
           --test-primary-image <图片>
                                  仅与 --config-root 同用：把这张图预载为主屏待应用
