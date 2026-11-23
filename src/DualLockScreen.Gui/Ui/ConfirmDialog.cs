@@ -2,12 +2,15 @@
 
 namespace DualLockScreen.Ui;
 
-/// <summary>应用前的确认窗口：把"会写哪些文件"摊开给用户看，点取消则一个字节都不写。</summary>
+/// <summary>
+/// 应用前的确认窗口：按屏列出「换成什么 / 保持当前」，点取消则一个字节都不写。
+/// 只有被改动的屏幕才会进入写入流程，确认框也只列出该侧的目标文件。
+/// </summary>
 internal sealed class ConfirmDialog : Form
 {
-    public ConfirmDialog(ApplyPlan plan, bool temporaryConfig, PathDisplay paths)
+    public ConfirmDialog(ApplyRequest request, PathDisplay paths)
     {
-        Text = temporaryConfig ? "确认验证临时副屏配置" : "确认应用到双屏";
+        Text = request.TemporaryConfig ? "确认验证临时配置" : "确认应用到双屏";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
@@ -15,7 +18,7 @@ internal sealed class ConfirmDialog : Form
         ShowInTaskbar = false;
         BackColor = UiTheme.Surface;
         Font = UiTheme.Body;
-        ClientSize = new Size(660, 448);
+        ClientSize = new Size(680, 520);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var root = new TableLayoutPanel
@@ -34,7 +37,7 @@ internal sealed class ConfirmDialog : Form
 
         var title = new Label
         {
-            Text = temporaryConfig ? "即将写入临时副屏配置" : "即将应用以下设置",
+            Text = request.TemporaryConfig ? "即将写入临时配置" : "即将应用以下设置",
             Font = UiTheme.CardHeader,
             ForeColor = UiTheme.Text,
             AutoSize = true,
@@ -53,15 +56,28 @@ internal sealed class ConfirmDialog : Form
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        AddRow(rows, "原图", paths.Format(plan.SourceImagePath));
-        AddRow(rows, "原图尺寸", $"{plan.SourceWidth} × {plan.SourceHeight} · {AspectText.Format(plan.SourceWidth, plan.SourceHeight)}");
-        AddRow(rows, "主屏", temporaryConfig
-            ? "跳过（临时配置模式，不改真实主屏）"
-            : "Windows 锁屏图 ← 同一张原图（自动设置）");
-        AddRow(rows, "副屏", $"{plan.Secondary.Title} · {plan.Secondary.Summary} · {plan.Secondary.ConfigKey}");
-        AddRow(rows, "副屏裁切图", paths.Format(plan.FittedPath));
-        AddRow(rows, "Microzello", paths.Format(plan.MicrozelloConfigPath));
-        AddRow(rows, "VoidVolker", paths.Format(plan.VoidVolkerConfigPath));
+        AddRow(rows, "模式", request.SeparateMode ? "分别设置（两屏可不同图）" : "两屏同图");
+        AddRow(rows, "主屏", ScreenLine(
+            request.ApplyPrimary,
+            request.PrimaryImagePath,
+            request.PrimaryCurrent,
+            "Windows 锁屏图 ← ",
+            request.TemporaryConfig ? "（写模拟状态，不改真实锁屏图）" : "（Windows LockScreen 接口）"));
+        AddRow(rows, "副屏", ScreenLine(
+            request.ApplySecondary,
+            request.SecondaryImagePath,
+            request.SecondaryCurrent,
+            "时钟原图 + 密码框裁切副本 ← ",
+            string.Empty));
+
+        if (request.Plan is ApplyPlan plan)
+        {
+            AddRow(rows, "副屏原图尺寸", $"{plan.SourceWidth} × {plan.SourceHeight} · {AspectText.Format(plan.SourceWidth, plan.SourceHeight)}");
+            AddRow(rows, "副屏显示器", $"{plan.Secondary.Title} · {plan.Secondary.Summary} · {plan.Secondary.ConfigKey}");
+            AddRow(rows, "副屏裁切图", paths.Format(plan.FittedPath));
+            AddRow(rows, "Microzello", paths.Format(plan.MicrozelloConfigPath) + "（时钟阶段用副屏原图）");
+            AddRow(rows, "VoidVolker", paths.Format(plan.VoidVolkerConfigPath) + "（密码框用同一原图的裁切副本）");
+        }
         root.Controls.Add(rows, 0, 1);
 
         var notePanel = new Panel
@@ -77,17 +93,10 @@ internal sealed class ConfirmDialog : Form
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            MaximumSize = new Size(588, 0),
+            MaximumSize = new Size(600, 0),
             Font = UiTheme.Small,
             ForeColor = UiTheme.Subtle,
-            Text =
-                "· 写入前会读取并保存两份配置原文；任一步失败自动回滚，原配置保持可用。" + Environment.NewLine +
-                "· 取消本对话框不会写入任何文件。" + Environment.NewLine +
-                (temporaryConfig
-                    ? "· 临时测试配置：只写临时目录里的两份副屏配置，不会修改真实主屏锁屏图。" + Environment.NewLine
-                    : "· 主屏锁屏图会通过 Windows LockScreen 接口自动设置为同一张原图；只有读回路径一致才算成功，主屏失败或无法确认时副屏配置保持已应用。" + Environment.NewLine) +
-                "· Microzello 使用原图（由它自己裁切），VoidVolker 使用裁切副本（避免等比缩放黑边）。" + Environment.NewLine +
-                "· VoidVolker 配置在 ProgramData 下，写入时可能弹出管理员授权；拒绝授权则整体取消，原配置与原壁纸不变。",
+            Text = BuildNote(request),
         };
         notePanel.Controls.Add(note);
         root.Controls.Add(notePanel, 0, 2);
@@ -100,7 +109,7 @@ internal sealed class ConfirmDialog : Form
             AutoSize = true,
             Margin = new Padding(0),
         };
-        var confirm = new RoundedButton { Text = temporaryConfig ? "开始验证" : "确认应用", Width = 112, Filled = true, DialogResult = DialogResult.OK };
+        var confirm = new RoundedButton { Text = request.TemporaryConfig ? "开始验证" : "确认应用", Width = 112, Filled = true, DialogResult = DialogResult.OK };
         var cancel = new RoundedButton { Text = "取消", Width = 88, Filled = false, DialogResult = DialogResult.Cancel };
         buttons.Controls.Add(confirm);
         buttons.Controls.Add(cancel);
@@ -109,6 +118,46 @@ internal sealed class ConfirmDialog : Form
         Controls.Add(root);
         AcceptButton = confirm;
         CancelButton = cancel;
+    }
+
+    private static string ScreenLine(
+        bool changed, string? imagePath, string current, string prefix, string suffix)
+    {
+        if (!changed)
+        {
+            return "保持当前（" + current + "）· 不写入";
+        }
+
+        string name = imagePath is null ? "未命名图片" : Path.GetFileName(imagePath);
+        return prefix + name + suffix;
+    }
+
+    private static string BuildNote(ApplyRequest request)
+    {
+        var lines = new List<string>
+        {
+            "· 只对有改动的屏幕写入；标为「保持当前」的一侧不写文件、不调用接口。",
+            "· 副屏的时钟与密码框都来自同一张副屏原图：Microzello 用原图，VoidVolker 用按副屏比例裁切的副本。",
+            "· 取消本对话框、切换模式或关闭窗口都不会写入任何配置。",
+        };
+
+        if (request.ApplySecondary)
+        {
+            lines.Add("· 写入前会读取并保存两份配置原文；任一步失败自动回滚，原配置保持可用。");
+            lines.Add("· VoidVolker 配置在 ProgramData 下，写入时可能弹出管理员授权；拒绝授权则副屏整体取消。");
+        }
+
+        if (request.TemporaryConfig)
+        {
+            lines.Add("· 临时测试配置：副屏只写临时目录；主屏写模拟状态文件，不修改真实 Windows 锁屏图。");
+        }
+        else if (request.ApplyPrimary)
+        {
+            lines.Add("· 主屏通过 Windows LockScreen 接口设置；只有读回路径一致才算成功。");
+        }
+
+        lines.Add("· 某一屏成功、另一屏失败或待确认时保留成功结果，点「重试未完成」只重试未完成的那一屏。");
+        return string.Join(Environment.NewLine, lines);
     }
 
     private static void AddRow(TableLayoutPanel table, string label, string value)
@@ -125,7 +174,7 @@ internal sealed class ConfirmDialog : Form
         {
             Text = value,
             AutoSize = true,
-            MaximumSize = new Size(470, 0),
+            MaximumSize = new Size(490, 0),
             ForeColor = UiTheme.Text,
             Font = UiTheme.Small,
             Margin = new Padding(0, 4, 0, 4),

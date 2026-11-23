@@ -1,4 +1,4 @@
-namespace DualLockScreen.Core;
+﻿namespace DualLockScreen.Core;
 
 /// <summary>命令行参数。GUI 是主入口，这里只为验证与自动化留了少量开关。</summary>
 public sealed class CliOptions
@@ -20,6 +20,21 @@ public sealed class CliOptions
 
     /// <summary>仅验证用：应用开始后延迟调用一次 LoadImage，验证待应用图片不会被换掉。</summary>
     public string? TestSelectDuringApplyPath { get; private set; }
+
+    /// <summary>仅验证用：模拟主屏设置成功时，把当前主屏图写入这个状态文件，供重开界面读回。</summary>
+    public string? PrimaryStatePath { get; private set; }
+
+    /// <summary>仅验证用：把每次主屏设置调用追加到这个文件，用于确认“只换副屏”没有调用主屏接口。</summary>
+    public string? PrimaryCallLogPath { get; private set; }
+
+    /// <summary>仅验证用：启动时切到「分别设置」模式。</summary>
+    public bool TestModeSeparate { get; private set; }
+
+    /// <summary>仅验证用：启动时把这张图预载为主屏待应用（不联动副屏）。</summary>
+    public string? TestPrimaryImagePath { get; private set; }
+
+    /// <summary>仅验证用：启动时把这张图预载为副屏待应用（不联动主屏）。</summary>
+    public string? TestSecondaryImagePath { get; private set; }
 
     /// <summary>仅验证用：模拟启动预检场景（目前支持 no-secondary）。</summary>
     public string? TestStartup { get; private set; }
@@ -94,6 +109,22 @@ public sealed class CliOptions
                 case "--test-select-during-apply":
                     options.TestSelectDuringApplyPath = Next(args, ref i);
                     break;
+                case "--test-primary-state":
+                    options.PrimaryStatePath = Next(args, ref i);
+                    break;
+                case "--test-primary-call-log":
+                    options.PrimaryCallLogPath = Next(args, ref i);
+                    break;
+                case "--test-mode":
+                    options.TestModeSeparate = string.Equals(
+                        Next(args, ref i), "separate", StringComparison.OrdinalIgnoreCase);
+                    break;
+                case "--test-primary-image":
+                    options.TestPrimaryImagePath = Next(args, ref i);
+                    break;
+                case "--test-secondary-image":
+                    options.TestSecondaryImagePath = Next(args, ref i);
+                    break;
                 case "--test-startup":
                     options.TestStartup = Next(args, ref i);
                     break;
@@ -146,6 +177,16 @@ public sealed class CliOptions
           --test-select-during-apply <图片>
                                  仅与 --config-root 同用：应用开始后延迟尝试选这张图，
                                  验证待应用图片不会被换掉
+          --test-primary-state <文件>
+                                 仅与 --config-root / --primary-set-test 同用：
+                                 模拟主屏当前锁屏图，供关闭重开后读回 A/B
+          --test-primary-call-log <文件>
+                                 仅验证用：记录每次主屏设置调用，确认“只换副屏”没有调用主屏接口
+          --test-mode separate   仅与 --config-root 同用：启动时切到「分别设置」
+          --test-primary-image <图片>
+                                 仅与 --config-root 同用：把这张图预载为主屏待应用
+          --test-secondary-image <图片>
+                                 仅与 --config-root 同用：把这张图预载为副屏待应用
           --test-startup <模式>  仅验证用：模拟启动预检场景；目前支持 no-secondary
           --expand-diagnostics   仅验证/截图用：启动时展开「诊断详情」
           --screenshot-diagnostics <文件>

@@ -1,4 +1,4 @@
-namespace DualLockScreen.Core;
+﻿namespace DualLockScreen.Core;
 
 /// <summary>
 /// 两处配置文件的定位逻辑。
@@ -11,10 +11,19 @@ public sealed class ConfigContext
 {
     private readonly string? _rootOverride;
 
-    public ConfigContext(string? rootOverride = null)
+    public ConfigContext(string? rootOverride = null, string? testPrimaryStatePath = null)
     {
         _rootOverride = string.IsNullOrWhiteSpace(rootOverride) ? null : Path.GetFullPath(rootOverride);
+        TestPrimaryStatePath = string.IsNullOrWhiteSpace(testPrimaryStatePath)
+            ? null
+            : Path.GetFullPath(testPrimaryStatePath);
     }
+
+    /// <summary>
+    /// 仅测试用：临时配置模式下，用这个文件模拟 Windows 当前主屏锁屏图。
+    /// 生产模式忽略；不会读写真实锁屏图。
+    /// </summary>
+    public string? TestPrimaryStatePath { get; }
 
     /// <summary>true 表示当前写入的是临时测试目录，不会影响本机真实配置。</summary>
     public bool IsTemporary => _rootOverride is not null;

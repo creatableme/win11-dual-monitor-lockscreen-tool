@@ -17,6 +17,8 @@ The combination was tested on Windows 11 25H2 with a 16:9 primary display and a 
 
 `src/DualLockScreen.Gui` is a single-window C# / WinForms app that replaces the manual steps: read the displays, pick an image, preview both monitors, then write both configurations in one go.
 
+> **Second round:** the GUI now supports "same image on both screens" vs. "per-screen images", per-screen writes (changing only the secondary never calls the primary API), a per-screen confirmation dialog, per-screen results with retry of only the unfinished side, and keyboard focus cues. See [`docs/phase4-ab-verification.md`](docs/phase4-ab-verification.md) (Chinese) for the full acceptance record. The section below describes the first-round baseline.
+
 ~~~powershell
 dotnet build src/DualLockScreen.Gui/DualLockScreen.Gui.csproj -c Release
 dotnet run --project src/DualLockScreen.Gui

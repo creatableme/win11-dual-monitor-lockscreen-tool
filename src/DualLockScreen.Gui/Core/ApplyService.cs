@@ -12,6 +12,23 @@ public sealed class ApplyPlan
     public required string VoidVolkerConfigPath { get; init; }
 }
 
+/// <summary>
+/// 确认对话框用的「按屏改动清单」。主屏与副屏各自记录要换成什么，
+/// 没有改动的一侧明确标成「保持当前」，不参与本轮写入。
+/// </summary>
+public sealed class ApplyRequest
+{
+    public required bool ApplyPrimary { get; init; }
+    public required bool ApplySecondary { get; init; }
+    public required bool SeparateMode { get; init; }
+    public required bool TemporaryConfig { get; init; }
+    public string? PrimaryImagePath { get; init; }
+    public string? SecondaryImagePath { get; init; }
+    public string PrimaryCurrent { get; init; } = "未读取到当前配置";
+    public string SecondaryCurrent { get; init; } = "未读取到当前配置";
+    public ApplyPlan? Plan { get; init; }
+}
+
 public sealed class ApplyOutcome
 {
     public bool Success { get; init; }

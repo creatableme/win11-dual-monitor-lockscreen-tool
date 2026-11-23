@@ -55,7 +55,8 @@ public sealed class CurrentConfigSnapshot
 public static class CurrentConfigReader
 {
     /// <summary>
-    /// 读取当前配置。主屏只在生产模式下读取；--config-root 临时模式明确跳过真实主屏。
+    /// 读取当前配置。生产模式下主屏来自 Windows 当前锁屏图；--config-root 临时模式
+    /// 绝不调用真实接口，改为从模拟状态文件读回上次设置的主屏图（用于关闭重开验收）。
     /// 副屏按“当前显示器”查询：Microzello 先查 PerMonitorImages，再回落 DefaultImagePath；
     /// VoidVolker 按 wallpaperMode 取 one 的 wallpaper 或 multiple 的 screens 条目。
     /// </summary>
@@ -64,10 +65,7 @@ public static class CurrentConfigReader
         CurrentStageConfig primary;
         if (context.IsTemporary)
         {
-            primary = new CurrentStageConfig
-            {
-                Error = "临时配置模式，不读取真实主屏锁屏图。",
-            };
+            primary = ReadSimulatedPrimary(context);
         }
         else
         {
@@ -95,6 +93,48 @@ public static class CurrentConfigReader
             IsTemporary = context.IsTemporary,
             ClockPasswordShareSource = ShareSource(clock, password),
         };
+    }
+
+    /// <summary>
+    /// 临时配置下模拟「当前主屏锁屏图」：内容就是一张图片的路径。
+    /// 只有主屏设置成功时才会写这个文件，因此重开后显示的一定是真正被设置过的 A 图，
+    /// 不会与副屏的 B 图合并，也不会读到本机真实锁屏图。
+    /// </summary>
+    private static CurrentStageConfig ReadSimulatedPrimary(ConfigContext context)
+    {
+        string? statePath = context.TestPrimaryStatePath;
+        if (statePath is null)
+        {
+            return new CurrentStageConfig { Error = "临时配置模式，不读取真实主屏锁屏图。" };
+        }
+
+        try
+        {
+            if (!File.Exists(statePath))
+            {
+                return new CurrentStageConfig { Error = "临时配置模式：还没有模拟主屏状态（尚未设置过主屏图）。" };
+            }
+
+            string path = File.ReadAllText(statePath).Trim();
+            if (path.Length == 0)
+            {
+                return new CurrentStageConfig { Error = "临时配置模式：模拟主屏状态为空。" };
+            }
+            if (!File.Exists(path))
+            {
+                return new CurrentStageConfig { Error = "模拟主屏锁屏图文件不存在：" + Path.GetFileName(path) };
+            }
+
+            return new CurrentStageConfig
+            {
+                ImagePath = path,
+                Source = "临时配置模拟主屏状态",
+            };
+        }
+        catch (Exception ex)
+        {
+            return new CurrentStageConfig { Error = "读取模拟主屏状态失败：" + ex.Message };
+        }
     }
 
     /// <summary>
