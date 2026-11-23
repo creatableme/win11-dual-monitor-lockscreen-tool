@@ -1,5 +1,106 @@
+diff --git a/src/LockScreenWallpaper/FaultInjection.cs b/src/LockScreenWallpaper/FaultInjection.cs
+new file mode 100644
+index 0000000..1d2388d
+--- /dev/null
++++ b/src/LockScreenWallpaper/FaultInjection.cs
+@@ -0,0 +1,95 @@
++namespace LockScreenWallpaper;
++
++/// <summary>
++/// 仅用于验收的故障注入开关。正常安装/启动时全部为 false。
++///
++/// 两种启用方式：
++/// 1) 环境变量（适用于非 uiAccess 进程）；
++/// 2) %APPDATA%\LockScreenWallpaper\test-faults.txt（适用于已安装的 uiAccess 进程，
++///    Windows 的 uiAccess 启动链会丢弃调用方环境变量，文件不受影响）。
++/// 文件内容为逗号/空白分隔的标记：skip-unlock、fail-first-show、fail-first-close。
++/// </summary>
++internal static class FaultInjection
++{
++    public static readonly string FilePath = Path.Combine(
++        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        "LockScreenWallpaper",
++        "test-faults.txt");
++
++    private static readonly HashSet<string> FileFlags = LoadFileFlags();
++
++    /// <summary>吞掉 SessionUnlock 通知，模拟“漏解锁通知”。</summary>
++    public static readonly bool SkipUnlock = Read("LSW_TEST_SKIP_UNLOCK", "skip-unlock");
++
++    /// <summary>第一次显示覆盖层时故意不建窗，模拟“首次建窗失败”。</summary>
++    public static readonly bool FailFirstShow = Read("LSW_TEST_FAIL_FIRST_SHOW", "fail-first-show");
++
++    /// <summary>第一次关闭覆盖层时故意跳过，模拟“首次关闭失败”。</summary>
++    public static readonly bool FailFirstClose = Read("LSW_TEST_FAIL_FIRST_CLOSE", "fail-first-close");
++
++    public static bool AnyEnabled => SkipUnlock || FailFirstShow || FailFirstClose;
++
++    public static string Describe()
++    {
++        if (!AnyEnabled)
++        {
++            return "none";
++        }
++
++        var parts = new List<string>();
++        if (SkipUnlock) parts.Add("skip-unlock");
++        if (FailFirstShow) parts.Add("fail-first-show");
++        if (FailFirstClose) parts.Add("fail-first-close");
++        if (File.Exists(FilePath)) parts.Add("via-file");
++        return string.Join(",", parts);
++    }
++
++    private static bool Read(string envName, string fileToken)
++    {
++        if (FileFlags.Contains(fileToken))
++        {
++            return true;
++        }
++
++        try
++        {
++            return string.Equals(
++                Environment.GetEnvironmentVariable(envName),
++                "1",
++                StringComparison.OrdinalIgnoreCase);
++        }
++        catch
++        {
++            return false;
++        }
++    }
++
++    private static HashSet<string> LoadFileFlags()
++    {
++        var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++        try
++        {
++            if (!File.Exists(FilePath))
++            {
++                return flags;
++            }
++
++            foreach (string raw in File.ReadAllText(FilePath).Split(
++                new[] { ',', ';', ' ', '\t', '\r', '\n' },
++                StringSplitOptions.RemoveEmptyEntries))
++            {
++                string token = raw.Trim();
++                if (token.Length > 0 && !token.StartsWith("#", StringComparison.Ordinal))
++                {
++                    flags.Add(token);
++                }
++            }
++        }
++        catch
++        {
++            // 读不到测试文件按“未启用”处理，绝不影响正常运行。
++        }
++
++        return flags;
++    }
++}
 diff --git a/src/LockScreenWallpaper/LockScreenWallpaper.csproj b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
-index 7626b0c..f2ddc0b 100644
+index 7626b0c..ca34dae 100644
 --- a/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 +++ b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 @@ -2,7 +2,7 @@
@@ -16,9 +117,9 @@ index 7626b0c..f2ddc0b 100644
      <ApplicationManifest>app.manifest</ApplicationManifest>
      <InvariantGlobalization>true</InvariantGlobalization>
 +    <!-- DualLockScreen 托盘集成版本：安装器用 FileVersion 判断是否需要升级。 -->
-+    <Version>1.0.1.996</Version>
-+    <AssemblyVersion>1.0.1.996</AssemblyVersion>
-+    <FileVersion>1.0.1.996</FileVersion>
++    <Version>1.0.1.998</Version>
++    <AssemblyVersion>1.0.1.998</AssemblyVersion>
++    <FileVersion>1.0.1.998</FileVersion>
    </PropertyGroup>
  
  </Project>
@@ -50,10 +151,10 @@ index 151ebfd..f945be6 100644
          catch
          {
 diff --git a/src/LockScreenWallpaper/Native.cs b/src/LockScreenWallpaper/Native.cs
-index b736649..1b046e3 100644
+index b736649..304027b 100644
 --- a/src/LockScreenWallpaper/Native.cs
 +++ b/src/LockScreenWallpaper/Native.cs
-@@ -18,4 +18,10 @@ internal static class Native
+@@ -18,4 +18,13 @@ internal static class Native
  
      [DllImport("user32.dll", SetLastError = true)]
      public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -63,21 +164,51 @@ index b736649..1b046e3 100644
 +
 +    [DllImport("user32.dll")]
 +    public static extern bool IsWindowVisible(IntPtr hWnd);
++
++    [DllImport("user32.dll", SetLastError = true)]
++    public static extern bool DestroyWindow(IntPtr hWnd);
  }
 diff --git a/src/LockScreenWallpaper/OverlayManager.cs b/src/LockScreenWallpaper/OverlayManager.cs
-index e762277..78c1ec3 100644
+index e762277..fdcd93d 100644
 --- a/src/LockScreenWallpaper/OverlayManager.cs
 +++ b/src/LockScreenWallpaper/OverlayManager.cs
-@@ -11,6 +11,7 @@ internal sealed class OverlayManager : IDisposable
+@@ -4,13 +4,27 @@ namespace LockScreenWallpaper;
+ 
+ /// <summary>
+ /// Creates and tears down one <see cref="OverlayForm"/> per non-primary monitor.
++///
++/// 关闭失败时不会把跟踪数量直接清零：窗口仍活着就留在 <see cref="_stubborn"/>，
++/// 看门狗下一轮还能看到它并重试。这是“清理失败”可被补救的前提。
+ /// </summary>
+ internal sealed class OverlayManager : IDisposable
+ {
++    private sealed class StubbornOverlay
++    {
++        public required OverlayForm Form { get; init; }
++        public required IntPtr Handle { get; init; }
++        public required Rectangle Bounds { get; init; }
++    }
++
+     private readonly List<OverlayForm> _overlays = new();
++    private readonly List<StubbornOverlay> _stubborn = new();
      private readonly System.Windows.Forms.Timer _rebuildDebounceTimer;
      private AppSettings? _activeSettings;
      private bool _isRebuilding;
++    private bool _failFirstShowConsumed;
++    private bool _failFirstCloseConsumed;
 +    private int _visibleCount;
  
      public OverlayManager()
      {
-@@ -29,19 +30,25 @@ internal sealed class OverlayManager : IDisposable
+@@ -27,21 +41,37 @@ internal sealed class OverlayManager : IDisposable
+         };
+ 
          SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
++
++        if (FaultInjection.AnyEnabled)
++        {
++            Log.Write($"overlay fault injection enabled: {FaultInjection.Describe()}");
++        }
      }
  
 -    public bool IsShowing => _overlays.Count > 0;
@@ -85,11 +216,16 @@ index e762277..78c1ec3 100644
 +
 +    /// <summary>后台看门狗线程也会读，用 Volatile 避免读到一半的集合状态。</summary>
 +    public int Count => Volatile.Read(ref _visibleCount);
++
++    public int StubbornCount => _stubborn.Count;
++
++    /// <summary>当前活跃（本轮创建）的覆盖层数量；只在 UI 线程读写。</summary>
++    public int ActiveCount => _overlays.Count;
  
      public void ShowAll(AppSettings settings)
      {
          _activeSettings = settings;
-+        Log.Write($"  show overlays requested (settings loaded)");
++        Log.Write("  show overlays requested (settings loaded)");
          RebuildNow(settings);
      }
  
@@ -105,16 +241,24 @@ index e762277..78c1ec3 100644
      }
  
      private void RebuildNow(AppSettings settings)
-@@ -61,7 +68,7 @@ internal sealed class OverlayManager : IDisposable
+@@ -61,7 +91,15 @@ internal sealed class OverlayManager : IDisposable
          _isRebuilding = true;
          try
          {
 -            HideAllCore();
 +            HideAllCore("Rebuild");
++
++            if (FaultInjection.FailFirstShow && !_failFirstShowConsumed)
++            {
++                _failFirstShowConsumed = true;
++                Log.Write("  TEST: simulating first show failure (no overlay created)");
++                UpdateVisibleCount();
++                return;
++            }
  
              foreach (var screen in Screen.AllScreens)
              {
-@@ -74,6 +81,7 @@ internal sealed class OverlayManager : IDisposable
+@@ -74,6 +112,7 @@ internal sealed class OverlayManager : IDisposable
                      var overlay = new OverlayForm(screen.Bounds, imagePath);
                      _overlays.Add(overlay);
                      overlay.Show();
@@ -122,56 +266,118 @@ index e762277..78c1ec3 100644
                  }
                  catch (Exception ex)
                  {
-@@ -83,6 +91,9 @@ internal sealed class OverlayManager : IDisposable
+@@ -83,6 +122,9 @@ internal sealed class OverlayManager : IDisposable
                      Log.Write($"Failed to create overlay for {screen.DeviceName}: {ex}");
                  }
              }
 +
-+            Volatile.Write(ref _visibleCount, _overlays.Count);
-+            Log.Write($"  show overlays done ({_overlays.Count} overlay(s))");
++            UpdateVisibleCount();
++            Log.Write($"  show overlays done ({_overlays.Count} overlay(s), stubborn={_stubborn.Count})");
          }
          finally
          {
-@@ -90,7 +101,7 @@ internal sealed class OverlayManager : IDisposable
+@@ -90,27 +132,160 @@ internal sealed class OverlayManager : IDisposable
          }
      }
  
 -    private void HideAllCore()
 +    private int HideAllCore(string reason)
      {
-         // Snapshot and clear before closing anything: if closing one overlay
-         // somehow re-enters this class (directly or via a queued
-@@ -98,19 +109,70 @@ internal sealed class OverlayManager : IDisposable
-         // instead of mutating the collection this loop is enumerating.
+-        // Snapshot and clear before closing anything: if closing one overlay
+-        // somehow re-enters this class (directly or via a queued
+-        // DisplaySettingsChanged event), it will see an already-empty list
+-        // instead of mutating the collection this loop is enumerating.
++        // 先重试上一轮没关掉的窗口；它们仍被跟踪，所以看门狗能看到非零数量。
++        int closed = ReleaseStubborn(reason);
++
          var overlaysToClose = _overlays.ToArray();
          _overlays.Clear();
-+        Volatile.Write(ref _visibleCount, 0);
+ 
++        if (overlaysToClose.Length > 0)
++        {
++            Log.Write($"  closing {overlaysToClose.Length} overlay(s), reason={reason}");
++        }
 +
-+        if (overlaysToClose.Length == 0)
++        bool skipFirst = FaultInjection.FailFirstClose && !_failFirstCloseConsumed;
++
+         foreach (var overlay in overlaysToClose)
++        {
++            IntPtr handle = TryGetHandle(overlay);
++            Rectangle bounds = TryGetBounds(overlay);
++
++            bool simulatedSkip = false;
++            if (skipFirst)
++            {
++                skipFirst = false;
++                _failFirstCloseConsumed = true;
++                simulatedSkip = true;
++                Log.Write("  TEST: simulating first close failure (window left alive)");
++            }
++
++            bool closedNow = TryCloseOverlay(overlay, handle, bounds, simulatedSkip, reason);
++            if (closedNow)
++            {
++                closed++;
++            }
++            else
++            {
++                _stubborn.Add(new StubbornOverlay
++                {
++                    Form = overlay,
++                    Handle = handle,
++                    Bounds = bounds,
++                });
++            }
++        }
++
++        UpdateVisibleCount();
++
++        if (_stubborn.Count > 0)
++        {
++            Log.Write($"  WARNING: {_stubborn.Count} overlay(s) still tracked after close (reason={reason})");
++        }
++
++        return closed;
++    }
++
++    private int ReleaseStubborn(string reason)
++    {
++        if (_stubborn.Count == 0)
 +        {
 +            return 0;
 +        }
 +
-+        Log.Write($"  closing {overlaysToClose.Length} overlay(s), reason={reason}");
-+        int problems = 0;
- 
-         foreach (var overlay in overlaysToClose)
++        var pending = _stubborn.ToArray();
++        int closed = 0;
++        Log.Write($"  retrying {pending.Length} stubborn overlay(s), reason={reason}");
++
++        foreach (var item in pending)
++        {
++            if (TryCloseOverlay(item.Form, item.Handle, item.Bounds, simulatedSkip: false, reason))
++            {
++                _stubborn.Remove(item);
++                closed++;
++            }
++        }
++
++        UpdateVisibleCount();
++        return closed;
++    }
++
++    /// <summary>
++    /// 关闭一个窗口。simulatedSkip 仅用于故障注入；正常路径先 Hide/Close/Dispose，
++    /// 窗口仍活着再用 DestroyWindow 兜底。
++    /// </summary>
++    private static bool TryCloseOverlay(
++        OverlayForm overlay, IntPtr handle, Rectangle bounds, bool simulatedSkip, string reason)
++    {
++        long started = Environment.TickCount64;
++        string error = string.Empty;
++
++        if (!simulatedSkip)
          {
-+            IntPtr handle = IntPtr.Zero;
-+            Rectangle bounds = Rectangle.Empty;
              try
              {
-+                handle = overlay.Handle;
-+                bounds = overlay.Bounds;
-+            }
-+            catch
-+            {
-+                // 窗口可能已销毁，句柄拿不到不影响后续清理。
-+            }
-+
-+            long started = Environment.TickCount64;
-+            try
-+            {
 +                // 先退出置顶并隐藏，再销毁；即使 Close 因窗口状态异常没有立刻
 +                // 完成，也不会继续盖在桌面上。
 +                overlay.TopMost = false;
@@ -179,40 +385,64 @@ index e762277..78c1ec3 100644
                  overlay.Close();
                  overlay.Dispose();
              }
++            catch (ObjectDisposedException)
++            {
++                // 已经释放过；继续用句柄兜底检查窗口是否真的消失。
++            }
              catch (Exception ex)
              {
-+                problems++;
++                error = ex.GetType().Name + ": " + ex.Message;
                  Log.Write($"Failed to close an overlay: {ex}");
              }
-+
-+            long elapsed = Environment.TickCount64 - started;
-+            bool alive = false;
-+            try
-+            {
-+                alive = handle != IntPtr.Zero && Native.IsWindow(handle);
-+                if (alive)
-+                {
-+                    problems++;
-+                }
-+            }
-+            catch
-+            {
-+                // 句柄无效按已销毁处理。
-+            }
-+
-+            Log.Write($"    overlay hwnd=0x{handle.ToInt64():X} bounds={bounds} close took {elapsed} ms, windowAlive={alive}");
-+        }
-+
-+        if (problems > 0)
-+        {
-+            Log.Write($"  WARNING: {problems} overlay(s) may not be fully destroyed (reason={reason})");
          }
 +
-+        return overlaysToClose.Length - problems;
++        bool alive = handle != IntPtr.Zero && Native.IsWindow(handle);
++        if (alive && !simulatedSkip)
++        {
++            bool destroyed = Native.DestroyWindow(handle);
++            alive = Native.IsWindow(handle);
++            Log.Write($"    DestroyWindow hwnd=0x{handle.ToInt64():X} result={destroyed}, stillAlive={alive}");
++        }
++
++        long elapsed = Environment.TickCount64 - started;
++        Log.Write($"    overlay hwnd=0x{handle.ToInt64():X} bounds={bounds} close took {elapsed} ms, windowAlive={alive}"
++            + $", simulatedSkip={simulatedSkip}, reason={reason}"
++            + (error.Length > 0 ? ", error=" + error : string.Empty));
++
++        return !alive;
++    }
++
++    private static IntPtr TryGetHandle(OverlayForm overlay)
++    {
++        try
++        {
++            return overlay.Handle;
++        }
++        catch
++        {
++            return IntPtr.Zero;
++        }
++    }
++
++    private static Rectangle TryGetBounds(OverlayForm overlay)
++    {
++        try
++        {
++            return overlay.Bounds;
++        }
++        catch
++        {
++            return Rectangle.Empty;
++        }
++    }
++
++    private void UpdateVisibleCount()
++    {
++        Volatile.Write(ref _visibleCount, _overlays.Count + _stubborn.Count);
      }
  
      private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-@@ -140,6 +202,6 @@ internal sealed class OverlayManager : IDisposable
+@@ -140,6 +315,6 @@ internal sealed class OverlayManager : IDisposable
          SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
          _rebuildDebounceTimer.Stop();
          _rebuildDebounceTimer.Dispose();
@@ -316,10 +546,10 @@ index 0000000..c51d702
 +    }
 +}
 diff --git a/src/LockScreenWallpaper/TrayApplicationContext.cs b/src/LockScreenWallpaper/TrayApplicationContext.cs
-index c92c288..55c667c 100644
+index c92c288..899f853 100644
 --- a/src/LockScreenWallpaper/TrayApplicationContext.cs
 +++ b/src/LockScreenWallpaper/TrayApplicationContext.cs
-@@ -1,209 +1,481 @@
+@@ -1,209 +1,564 @@
  using Microsoft.Win32;
  using System.Diagnostics;
 +using System.Drawing;
@@ -374,10 +604,13 @@ index c92c288..55c667c 100644
 +    // 诊断状态：通知时间、轮询观察到的状态时间、解锁后残留计时。
 +    private long _lastLockNotifyTick = -1;
 +    private long _lastUnlockNotifyTick = -1;
++    private long _lockObservedTick;
++    private long _unlockObservedTick;
 +    private long _observedStateTick;
 +    private bool _hasProbeState;
 +    private bool _probeLocked;
-+    private bool _lockShowAttempted;
++    private int _fallbackShowAttempts;
++    private bool _fallbackFailureLogged;
 +    private long _unlockResidualSince;
 +    private int _watchdogBusy;
 +    private int _probeFailures;
@@ -414,7 +647,7 @@ index c92c288..55c667c 100644
 +
 +        // 500ms 轮询会话锁定状态：事件丢失时也能在解锁后兜底清理覆盖层。
 +        _watchdog = new System.Threading.Timer(WatchdogTick, null, 500, 500);
-+        Log.Write($"tray started (pid={Environment.ProcessId}, uiThread={_uiThreadId})");
++        Log.Write($"tray started (pid={Environment.ProcessId}, uiThread={_uiThreadId}, faults={FaultInjection.Describe()})");
      }
  
      private ContextMenuStrip BuildMenu()
@@ -429,16 +662,6 @@ index c92c288..55c667c 100644
 -        menu.Items.Add(perMonitorMenu);
 -        menu.Opening += (_, _) => RebuildPerMonitorMenu(perMonitorMenu);
 -        RebuildPerMonitorMenu(perMonitorMenu);
--
--        menu.Items.Add(new ToolStripSeparator());
--
--        var previewItem = new ToolStripMenuItem("Preview overlay (5s)");
--        previewItem.Click += (_, _) => PreviewOverlays();
--        menu.Items.Add(previewItem);
--
--        var logItem = new ToolStripMenuItem("Open event log");
--        logItem.Click += (_, _) => OpenEventLog();
--        menu.Items.Add(logItem);
 +        var openItem = new ToolStripMenuItem("打开主界面");
 +        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
 +        openItem.Click += (_, _) => OpenMainWindow();
@@ -446,6 +669,16 @@ index c92c288..55c667c 100644
  
          menu.Items.Add(new ToolStripSeparator());
  
+-        var previewItem = new ToolStripMenuItem("Preview overlay (5s)");
+-        previewItem.Click += (_, _) => PreviewOverlays();
+-        menu.Items.Add(previewItem);
+-
+-        var logItem = new ToolStripMenuItem("Open event log");
+-        logItem.Click += (_, _) => OpenEventLog();
+-        menu.Items.Add(logItem);
+-
+-        menu.Items.Add(new ToolStripSeparator());
+-
 -        var startupItem = new ToolStripMenuItem("Start with Windows")
 -        {
 -            CheckOnClick = true,
@@ -635,6 +868,12 @@ index c92c288..55c667c 100644
      private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
      {
 -        var elapsedMs = _sinceLastEvent.ElapsedMilliseconds;
++        if (e.Reason == SessionSwitchReason.SessionUnlock && FaultInjection.SkipUnlock)
++        {
++            Log.Write("TEST: SessionUnlock notification suppressed; watchdog must recover");
++            return;
++        }
++
 +        long notifiedAt = Environment.TickCount64;
 +        int threadId = Environment.CurrentManagedThreadId;
 +        long sincePrevious = _sinceLastEvent.ElapsedMilliseconds;
@@ -651,17 +890,30 @@ index c92c288..55c667c 100644
 +            Volatile.Write(ref _lastUnlockNotifyTick, notifiedAt);
 +        }
 +
-+        long observedAt = Volatile.Read(ref _observedStateTick);
-+        string probeNote = observedAt <= 0
-+            ? "probe has no state yet"
-+            : notifiedAt >= observedAt
-+                ? $"probe observed the change {notifiedAt - observedAt} ms earlier"
-+                : $"probe observes the change in {observedAt - notifiedAt} ms";
++        long observedTick = e.Reason switch
++        {
++            SessionSwitchReason.SessionLock => Volatile.Read(ref _lockObservedTick),
++            SessionSwitchReason.SessionUnlock => Volatile.Read(ref _unlockObservedTick),
++            _ => 0,
++        };
++
++        string probeNote = observedTick <= 0
++            ? $"probe has not observed {(e.Reason == SessionSwitchReason.SessionLock ? "LOCKED" : "UNLOCKED")} yet"
++            : notifiedAt >= observedTick
++                ? $"probe observed the state {notifiedAt - observedTick} ms earlier (notification late)"
++                : $"probe observes the state in {observedTick - notifiedAt} ms (notification on time)";
 +
 +        Log.Write($"{e.Reason} notified (+{sincePrevious} ms since previous event, thread={threadId}, uiThread={threadId == _uiThreadId}, {probeNote})");
 +
++        bool? expectedLocked = e.Reason switch
++        {
++            SessionSwitchReason.SessionLock => true,
++            SessionSwitchReason.SessionUnlock => false,
++            _ => null,
++        };
++
 +        // 事件线程只入队，绝不在 SystemEvents 线程里创建/销毁窗口。
-+        PostToUi(e.Reason.ToString(), () => HandleSessionSwitch(e.Reason));
++        PostToUi(e.Reason.ToString(), expectedLocked, () => HandleSessionSwitch(e.Reason));
 +    }
 +
 +    private void HandleSessionSwitch(SessionSwitchReason reason)
@@ -673,10 +925,21 @@ index c92c288..55c667c 100644
          {
              case SessionSwitchReason.SessionLock:
                  _settings = AppSettings.Load();
-                 _overlayManager.ShowAll(_settings);
+-                _overlayManager.ShowAll(_settings);
 -                Log.Write("  overlay shown");
-+                _lockShowAttempted = true;
-+                Log.Write($"  overlay shown ({_overlayManager.Count}) in {Environment.TickCount64 - started} ms");
++                if (_overlayManager.ActiveCount > 0)
++                {
++                    Log.Write($"  overlay already present ({_overlayManager.ActiveCount}); skip duplicate show");
++                }
++                else
++                {
++                    _overlayManager.ShowAll(_settings);
++                    if (_overlayManager.ActiveCount == 0)
++                    {
++                        Log.Write("  WARNING: overlay show produced 0 windows; watchdog will retry once");
++                    }
++                }
++                Log.Write($"  overlay state after show: active={_overlayManager.ActiveCount}, stubborn={_overlayManager.StubbornCount} in {Environment.TickCount64 - started} ms");
                  break;
 +
              case SessionSwitchReason.SessionUnlock:
@@ -698,23 +961,14 @@ index c92c288..55c667c 100644
 +        int before = _overlayManager.Count;
 +        _overlayManager.HideAll();
 +        long elapsed = Environment.TickCount64 - started;
-+        Log.Write($"  overlay hidden (before={before}, remaining={_overlayManager.Count}, reason={reason}) in {elapsed} ms");
++        Log.Write($"  overlay hidden (before={before}, remaining={_overlayManager.Count}, stubborn={_overlayManager.StubbornCount}, reason={reason}) in {elapsed} ms");
 +
 +        if (_overlayManager.Count > 0)
-         {
--            MessageBox.Show(
--                "No events have been logged yet. Lock the workstation (Win+L) at least once first.",
--                "Lock Screen Wallpaper",
--                MessageBoxButtons.OK,
--                MessageBoxIcon.Information);
--            return;
++        {
 +            Log.Write($"  WARNING: {_overlayManager.Count} overlay(s) still tracked after hide");
-         }
--
--        Process.Start(new ProcessStartInfo(Log.FilePath) { UseShellExecute = true });
-     }
- 
--    private static bool IsStartupEnabled()
++        }
++    }
++
 +    /// <summary>
 +    /// 后台看门狗：用会话锁定状态对照通知，区分三种情况：
 +    /// - 通知没到：状态已变化，但对应的 SessionSwitch 从未出现；
@@ -722,14 +976,18 @@ index c92c288..55c667c 100644
 +    /// - 清理失败：已解锁一段时间，覆盖层仍存在，强制在 UI 线程清理。
 +    /// </summary>
 +    private void WatchdogTick(object? state)
-     {
--        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
--        return key?.GetValue(RunValueName) is not null;
++    {
 +        if (_exiting || Interlocked.Exchange(ref _watchdogBusy, 1) != 0)
-+        {
-+            return;
-+        }
-+
+         {
+-            MessageBox.Show(
+-                "No events have been logged yet. Lock the workstation (Win+L) at least once first.",
+-                "Lock Screen Wallpaper",
+-                MessageBoxButtons.OK,
+-                MessageBoxIcon.Information);
+             return;
+         }
+ 
+-        Process.Start(new ProcessStartInfo(Log.FilePath) { UseShellExecute = true });
 +        try
 +        {
 +            if (!SessionStateProbe.TryGetLocked(out bool locked, out string detail))
@@ -749,6 +1007,14 @@ index c92c288..55c667c 100644
 +                _hasProbeState = true;
 +                _probeLocked = locked;
 +                Volatile.Write(ref _observedStateTick, now);
++                if (locked)
++                {
++                    Volatile.Write(ref _lockObservedTick, now);
++                }
++                else
++                {
++                    Volatile.Write(ref _unlockObservedTick, now);
++                }
 +                Log.Write($"watchdog: initial state={(locked ? "LOCKED" : "UNLOCKED")} ({detail})");
 +                return;
 +            }
@@ -759,7 +1025,16 @@ index c92c288..55c667c 100644
 +                Volatile.Write(ref _observedStateTick, now);
 +                if (locked)
 +                {
-+                    _lockShowAttempted = false;
++                    Volatile.Write(ref _lockObservedTick, now);
++                    Volatile.Write(ref _unlockObservedTick, 0);
++                    _fallbackShowAttempts = 0;
++                    _fallbackFailureLogged = false;
++                    _unlockResidualSince = 0;
++                }
++                else
++                {
++                    Volatile.Write(ref _unlockObservedTick, now);
++                    Volatile.Write(ref _lockObservedTick, 0);
 +                    _unlockResidualSince = 0;
 +                }
 +
@@ -795,35 +1070,44 @@ index c92c288..55c667c 100644
 +                {
 +                    _unlockResidualSince = now;
 +                    Log.Write($"watchdog: overlay(s) still present after unlock; forcing cleanup");
-+                    PostToUi("watchdog-cleanup", () =>
++                    PostToUi("watchdog-cleanup", false, () =>
 +                    {
 +                        long started = Environment.TickCount64;
 +                        int before = _overlayManager.Count;
 +                        _overlayManager.HideAll();
-+                        Log.Write($"  watchdog cleanup done (before={before}, remaining={_overlayManager.Count}) in {Environment.TickCount64 - started} ms");
++                        Log.Write($"  watchdog cleanup done (before={before}, remaining={_overlayManager.Count}, stubborn={_overlayManager.StubbornCount}) in {Environment.TickCount64 - started} ms");
 +                    });
 +                }
 +                return;
 +            }
 +
-+            // 已锁定但没有任何覆盖层：只重试一次，并记录是通知缺失还是建窗失败。
++            // 已锁定但没有任何覆盖层：允许一次兜底重试。首次显示成功过、
++            // 或首次显示失败，都走同一入口；失败后不再重复，等下一次锁定。
 +            _unlockResidualSince = 0;
 +            long lockedFor = now - Volatile.Read(ref _observedStateTick);
-+            if (_overlayManager.Count == 0 && lockedFor >= 2000 && !_lockShowAttempted)
++            if (_overlayManager.ActiveCount == 0 && lockedFor >= 2000 && _fallbackShowAttempts < 1)
 +            {
-+                _lockShowAttempted = true;
++                _fallbackShowAttempts++;
 +                long lockNotify = Volatile.Read(ref _lastLockNotifyTick);
 +                string why = lockNotify > 0 && now - lockNotify < 3000
 +                    ? "SessionLock notification was received but no overlay exists"
 +                    : "SessionLock notification may be missing";
 +
-+                Log.Write($"watchdog: locked for {lockedFor} ms without overlay; {why}; retrying once");
-+                PostToUi("watchdog-show", () =>
++                Log.Write($"watchdog: locked for {lockedFor} ms without overlay; {why}; fallback show {_fallbackShowAttempts}/1");
++                PostToUi("watchdog-show", true, () =>
 +                {
 +                    _settings = AppSettings.Load();
 +                    _overlayManager.ShowAll(_settings);
-+                    Log.Write($"  watchdog show done ({_overlayManager.Count})");
++                    Log.Write($"  watchdog show done (active={_overlayManager.ActiveCount}, stubborn={_overlayManager.StubbornCount})");
 +                });
++            }
++            else if (_overlayManager.ActiveCount == 0
++                && lockedFor >= 4500
++                && _fallbackShowAttempts >= 1
++                && !_fallbackFailureLogged)
++            {
++                _fallbackFailureLogged = true;
++                Log.Write("watchdog: fallback show did not produce an overlay; giving up until next lock");
 +            }
 +        }
 +        catch (Exception ex)
@@ -836,45 +1120,72 @@ index c92c288..55c667c 100644
 +        }
      }
  
--    private static void SetStartupEnabled(bool enabled)
+-    private static bool IsStartupEnabled()
 +    /// <summary>
 +    /// 把动作排到 WinForms UI 线程，并记录排队延迟；延迟过大就是“处理迟到”的直接证据。
++    /// expectedLocked 非空时，执行前复核当前会话状态；快速锁定/解锁时，
++    /// 过期的“显示/清理”动作会直接跳过，避免把新状态又改回去。
 +    /// </summary>
-+    private void PostToUi(string label, Action action)
++    private void PostToUi(string label, bool? expectedLocked, Action action)
      {
--        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
--            ?? Registry.CurrentUser.CreateSubKey(RunKeyPath)!;
--
--        if (enabled)
+-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+-        return key?.GetValue(RunValueName) is not null;
 +        long queuedAt = Environment.TickCount64;
 +        try
-         {
--            key.SetValue(RunValueName, $"\"{Application.ExecutablePath}\"");
++        {
 +            if (Environment.CurrentManagedThreadId == _uiThreadId)
 +            {
-+                action();
++                RunQueuedAction(label, expectedLocked, queuedAt, action);
 +                return;
 +            }
 +
 +            _dispatcher.BeginInvoke(new Action(() =>
 +            {
-+                long delay = Environment.TickCount64 - queuedAt;
-+                try
-+                {
-+                    Log.Write($"  [{label}] UI thread begin (queue delay {delay} ms)");
-+                    action();
-+                }
-+                catch (Exception ex)
-+                {
-+                    Log.Write($"[{label}] UI action failed: {ex}");
-+                }
++                RunQueuedAction(label, expectedLocked, queuedAt, action);
 +            }));
++        }
++        catch (Exception ex)
++        {
++            Log.Write($"Failed to queue {label}: {ex}");
++        }
+     }
+ 
+-    private static void SetStartupEnabled(bool enabled)
++    private static void RunQueuedAction(string label, bool? expectedLocked, long queuedAt, Action action)
+     {
+-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
+-            ?? Registry.CurrentUser.CreateSubKey(RunKeyPath)!;
++        long delay = Environment.TickCount64 - queuedAt;
+ 
+-        if (enabled)
++        if (expectedLocked is bool expected)
+         {
+-            key.SetValue(RunValueName, $"\"{Application.ExecutablePath}\"");
++            if (SessionStateProbe.TryGetLocked(out bool nowLocked, out _))
++            {
++                if (nowLocked != expected)
++                {
++                    Log.Write($"  [{label}] SKIPPED: session is {(nowLocked ? "LOCKED" : "UNLOCKED")}, "
++                        + $"expected {(expected ? "LOCKED" : "UNLOCKED")} (queue delay {delay} ms)");
++                    return;
++                }
++            }
++            else
++            {
++                Log.Write($"  [{label}] state probe failed; executing anyway (queue delay {delay} ms)");
++            }
          }
 -        else
++
++        try
++        {
++            Log.Write($"  [{label}] UI thread begin (queue delay {delay} ms)");
++            action();
++        }
 +        catch (Exception ex)
          {
 -            key.DeleteValue(RunValueName, throwOnMissingValue: false);
-+            Log.Write($"Failed to queue {label}: {ex}");
++            Log.Write($"[{label}] UI action failed: {ex}");
          }
      }
  

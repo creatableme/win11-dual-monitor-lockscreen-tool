@@ -54,6 +54,7 @@ public sealed class MainForm : Form
     private readonly TableLayoutPanel _applyResults = new();
     private readonly Label _resultSecondary = new();
     private readonly Label _resultPrimary = new();
+    private readonly RoundedButton _pickButton = new();
     private readonly RoundedButton _applyButton = new();
     private readonly RoundedButton _retryPrimaryButton = new();
     private readonly RoundedButton _lockButton = new();
@@ -695,15 +696,12 @@ public sealed class MainForm : Form
         pickRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         pickRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var pickButton = new RoundedButton
-        {
-            Text = "选择图片…",
-            Filled = false,
-            Width = 96,
-            Height = 32,
-            Margin = new Padding(0, 0, 10, 0),
-        };
-        pickButton.Click += (_, _) => PickImage();
+        _pickButton.Text = "选择图片…";
+        _pickButton.Filled = false;
+        _pickButton.Width = 96;
+        _pickButton.Height = 32;
+        _pickButton.Margin = new Padding(0, 0, 10, 0);
+        _pickButton.Click += (_, _) => PickImage();
 
         _imageName.AutoSize = true;
         _imageName.Dock = DockStyle.Fill;
@@ -713,7 +711,7 @@ public sealed class MainForm : Form
         _imageName.Text = "未选择图片";
         _imageName.Margin = new Padding(0);
 
-        pickRow.Controls.Add(pickButton, 0, 0);
+        pickRow.Controls.Add(_pickButton, 0, 0);
         pickRow.Controls.Add(_imageName, 1, 0);
 
         _imageMeta.AutoSize = true;
@@ -1391,6 +1389,11 @@ public sealed class MainForm : Form
             && _secondaryCandidates.Count <= 1;
         _applyButton.Enabled = canApply;
 
+        // 应用/重试期间锁住选图与拖图：等主屏接口返回时旧操作仍在收尾，
+        // 这时换图会被完成逻辑误当成“本次待应用”清掉。
+        _pickButton.Enabled = !_applying;
+        AllowDrop = !_applying;
+
         _retryPrimaryButton.Visible = _primaryNeedsRetry && _hasPendingSelection;
         _retryPrimaryButton.Enabled = !_applying
             && _primaryNeedsRetry
@@ -1423,6 +1426,12 @@ public sealed class MainForm : Form
 
     private void PickImage()
     {
+        if (_applying)
+        {
+            SetStatus("正在应用或重试主屏，完成前不能更换图片。", StatusTone.Warning);
+            return;
+        }
+
         using var dialog = new OpenFileDialog
         {
             Title = "选择壁纸原图",
@@ -1437,6 +1446,13 @@ public sealed class MainForm : Form
 
     private void LoadImage(string path)
     {
+        if (_applying)
+        {
+            // 拖图/程序化选图也走这里；按钮禁用只是第一层，这里再兜一层。
+            SetStatus("正在应用或重试主屏，完成前不能更换图片。", StatusTone.Warning);
+            return;
+        }
+
         Image loaded;
         try
         {
@@ -1525,6 +1541,7 @@ public sealed class MainForm : Form
         _applying = true;
         _applyButton.Enabled = false;
         _lockButton.Enabled = false;
+        UpdateActionState();
 
         try
         {
@@ -1723,7 +1740,8 @@ public sealed class MainForm : Form
             if (!string.IsNullOrWhiteSpace(testMode))
             {
                 _primarySetAttempts++;
-                await Task.Delay(180);
+                ScheduleTestSelectionDuringApply();
+                await Task.Delay(Math.Max(0, _options.PrimarySetDelayMs));
                 return SimulatePrimaryResult(testMode!, _primarySetAttempts);
             }
 
@@ -1738,8 +1756,32 @@ public sealed class MainForm : Form
         }
     }
 
-    private static PrimarySetResult SimulatePrimaryResult(string mode, int attempt)
+    /// <summary>
+    /// 仅验证用：在主屏等待期间延迟调用一次 LoadImage，模拟用户此时选图/拖图。
+    /// 正常运行时没有 --test-select-during-apply，不会启动计时器。
+    /// </summary>
+    private void ScheduleTestSelectionDuringApply()
     {
+        string? path = _context.IsTemporary ? _options.TestSelectDuringApplyPath : null;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        var timer = new System.Windows.Forms.Timer { Interval = 250 };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            timer.Dispose();
+            if (!IsDisposed && _applying)
+            {
+                LoadImage(path);
+            }
+        };
+        timer.Start();
+    }
+
+    private static PrimarySetResult SimulatePrimaryResult(string mode, int attempt)    {
         bool success = mode switch
         {
             "fail-once" => attempt > 1,
@@ -1780,6 +1822,7 @@ public sealed class MainForm : Form
         _retryPrimaryButton.Enabled = false;
         _applyButton.Enabled = false;
         _lockButton.Enabled = false;
+        UpdateActionState();
 
         try
         {
@@ -1840,6 +1883,14 @@ public sealed class MainForm : Form
         _hasPendingSelection = false;
         _secondaryAppliedForPending = false;
         _primaryNeedsRetry = false;
+
+        // 先解除三个预览控件对图片的引用，再释放；否则读回期间的重绘会碰到
+        // 已释放的 Image。随后主动重绘一次，把“读回期间重绘”变成每次应用都会走的路径。
+        _primaryPreview.SetContent(null, null);
+        _secondaryPreview.SetContent(null, null);
+        _secondaryPasswordPreview.SetContent(null, null);
+        Invalidate(true);
+        Update();
 
         _fittedImage?.Dispose();
         _fittedImage = null;
@@ -1916,6 +1967,12 @@ public sealed class MainForm : Form
 
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
+        if (_applying)
+        {
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+
         if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
         {
             e.Effect = DragDropEffects.Copy;
@@ -1924,6 +1981,12 @@ public sealed class MainForm : Form
 
     private void OnDragDrop(object? sender, DragEventArgs e)
     {
+        if (_applying)
+        {
+            SetStatus("正在应用或重试主屏，完成前不能更换图片。", StatusTone.Warning);
+            return;
+        }
+
         if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
             LoadImage(files[0]);
@@ -1988,14 +2051,16 @@ public sealed class MainForm : Form
 
     private void DisposeImages()
     {
+        // 与 CompleteApplyAndRefreshAsync 同序：先断开控件引用，再释放图片。
+        _primaryPreview.SetContent(null, null);
+        _secondaryPreview.SetContent(null, null);
+        _secondaryPasswordPreview.SetContent(null, null);
+
         _sourceImage?.Dispose();
         _sourceImage = null;
         _fittedImage?.Dispose();
         _fittedImage = null;
         DisposeCurrentImages();
-        _primaryPreview.SetContent(null, null);
-        _secondaryPreview.SetContent(null, null);
-        _secondaryPasswordPreview.SetContent(null, null);
     }
 
     private void DisposeCurrentImages()
