@@ -186,7 +186,7 @@ foreach ($required in @(
 $voidVersion = (Get-Item (Join-Path $voidOut 'LockScreen.exe')).VersionInfo.FileVersion
 if ($voidVersion -ne '1.0.1.993') { throw "Unexpected VoidVolker version: $voidVersion" }
 $microVersion = (Get-Item (Join-Path $microOut 'LockScreenWallpaper.exe')).VersionInfo.FileVersion
-if ($microVersion -ne '1.0.1.998') { throw "Unexpected Microzello tray version: $microVersion (patch not applied?)" }
+if ($microVersion -ne '1.0.1.999') { throw "Unexpected Microzello tray version: $microVersion (patch not applied?)" }
 $microRuntime = Get-Content (Join-Path $microOut 'LockScreenWallpaper.runtimeconfig.json') -Raw
 if ($microRuntime -notmatch '"tfm":\s*"net10\.0"') { throw 'Microzello is not a net10.0 build.' }
 $voidRuntime = Get-Content (Join-Path $voidOut 'LockScreen.runtimeconfig.json') -Raw
@@ -214,11 +214,11 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
 
 Write-Host '[8/8] hashing installer...'
-$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.4-win-x64-offline.exe'
+$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.5-win-x64-offline.exe'
 Assert-File $setup
 $hash = Get-Sha256 $setup
 $sizeMb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.4-win-x64-offline.sha256.txt'
+$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.5-win-x64-offline.sha256.txt'
 "$hash *$(Split-Path $setup -Leaf)" | Set-Content -Path $hashFile -Encoding ascii
 
 Write-Host ''

@@ -1,7 +1,7 @@
 ﻿双屏锁屏壁纸（DualLockScreen）快速上手
-版本 0.3.4 · Windows 11 x64
+版本 0.3.5 · Windows 11 x64
 
-如果你运行的是离线安装包（DualLockScreen-Setup-0.3.4-win-x64-offline.exe）：
+如果你运行的是离线安装包（DualLockScreen-Setup-0.3.5-win-x64-offline.exe）：
 - 两个副屏组件与 .NET 10 Desktop Runtime 已随包安装，第四节可以跳过；
 - 安装器会注册 LogonService、导入一张本机代码签名证书、写当前用户的启动项，
   并把本次新增项记录到 C:\ProgramData\DualLockScreen\install-state.json；

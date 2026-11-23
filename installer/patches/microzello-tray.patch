@@ -1,19 +1,22 @@
 diff --git a/src/LockScreenWallpaper/FaultInjection.cs b/src/LockScreenWallpaper/FaultInjection.cs
 new file mode 100644
-index 0000000..1d2388d
+index 0000000..07b9a54
 --- /dev/null
 +++ b/src/LockScreenWallpaper/FaultInjection.cs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,142 @@
++#if TEST_FAULT_INJECTION
 +namespace LockScreenWallpaper;
 +
 +/// <summary>
-+/// 仅用于验收的故障注入开关。正常安装/启动时全部为 false。
++/// 测试构建专用故障注入。正式包通过条件编译排除整个文件读取/环境变量入口，
++/// 不包含 test-faults.txt、LSW_TEST_* 或 delay-queued 等字符串。
 +///
-+/// 两种启用方式：
++/// 启用方式：
 +/// 1) 环境变量（适用于非 uiAccess 进程）；
 +/// 2) %APPDATA%\LockScreenWallpaper\test-faults.txt（适用于已安装的 uiAccess 进程，
 +///    Windows 的 uiAccess 启动链会丢弃调用方环境变量，文件不受影响）。
-+/// 文件内容为逗号/空白分隔的标记：skip-unlock、fail-first-show、fail-first-close。
++/// 文件内容为逗号/空白分隔的标记：
++///   skip-unlock、fail-first-show、fail-first-close、delay-queued[=毫秒]。
 +/// </summary>
 +internal static class FaultInjection
 +{
@@ -33,7 +36,10 @@ index 0000000..1d2388d
 +    /// <summary>第一次关闭覆盖层时故意跳过，模拟“首次关闭失败”。</summary>
 +    public static readonly bool FailFirstClose = Read("LSW_TEST_FAIL_FIRST_CLOSE", "fail-first-close");
 +
-+    public static bool AnyEnabled => SkipUnlock || FailFirstShow || FailFirstClose;
++    /// <summary>排队动作执行前先睡眠，制造“动作排队后会话状态改变”的窗口。</summary>
++    public static readonly int DelayQueuedActionsMs = ReadDelay();
++
++    public static bool AnyEnabled => SkipUnlock || FailFirstShow || FailFirstClose || DelayQueuedActionsMs > 0;
 +
 +    public static string Describe()
 +    {
@@ -46,6 +52,7 @@ index 0000000..1d2388d
 +        if (SkipUnlock) parts.Add("skip-unlock");
 +        if (FailFirstShow) parts.Add("fail-first-show");
 +        if (FailFirstClose) parts.Add("fail-first-close");
++        if (DelayQueuedActionsMs > 0) parts.Add($"delay-queued={DelayQueuedActionsMs}");
 +        if (File.Exists(FilePath)) parts.Add("via-file");
 +        return string.Join(",", parts);
 +    }
@@ -68,6 +75,26 @@ index 0000000..1d2388d
 +        {
 +            return false;
 +        }
++    }
++
++    private static int ReadDelay()
++    {
++        foreach (string flag in FileFlags)
++        {
++            if (flag.Equals("delay-queued", StringComparison.OrdinalIgnoreCase))
++            {
++                return 3000;
++            }
++
++            const string prefix = "delay-queued=";
++            if (flag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
++                && int.TryParse(flag[prefix.Length..], out int ms))
++            {
++                return Math.Clamp(ms, 100, 30000);
++            }
++        }
++
++        return 0;
 +    }
 +
 +    private static HashSet<string> LoadFileFlags()
@@ -99,8 +126,28 @@ index 0000000..1d2388d
 +        return flags;
 +    }
 +}
++#else
++namespace LockScreenWallpaper;
++
++/// <summary>
++/// 正式包的空实现：不读取文件或环境变量，所有故障开关恒为 false。
++/// 这样正式二进制里不会出现 test-faults.txt / LSW_TEST_* 等入口。
++/// </summary>
++internal static class FaultInjection
++{
++    public static bool SkipUnlock => false;
++
++    public static bool FailFirstShow => false;
++
++    public static bool FailFirstClose => false;
++
++    public static bool AnyEnabled => false;
++
++    public static string Describe() => "none";
++}
++#endif
 diff --git a/src/LockScreenWallpaper/LockScreenWallpaper.csproj b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
-index 7626b0c..ca34dae 100644
+index 7626b0c..0263196 100644
 --- a/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 +++ b/src/LockScreenWallpaper/LockScreenWallpaper.csproj
 @@ -2,7 +2,7 @@
@@ -112,14 +159,19 @@ index 7626b0c..ca34dae 100644
      <UseWindowsForms>true</UseWindowsForms>
      <Nullable>enable</Nullable>
      <ImplicitUsings>enable</ImplicitUsings>
-@@ -10,6 +10,10 @@
+@@ -10,6 +10,15 @@
      <RootNamespace>LockScreenWallpaper</RootNamespace>
      <ApplicationManifest>app.manifest</ApplicationManifest>
      <InvariantGlobalization>true</InvariantGlobalization>
 +    <!-- DualLockScreen 托盘集成版本：安装器用 FileVersion 判断是否需要升级。 -->
-+    <Version>1.0.1.998</Version>
-+    <AssemblyVersion>1.0.1.998</AssemblyVersion>
-+    <FileVersion>1.0.1.998</FileVersion>
++    <Version>1.0.1.999</Version>
++    <AssemblyVersion>1.0.1.999</AssemblyVersion>
++    <FileVersion>1.0.1.999</FileVersion>
++  </PropertyGroup>
++
++  <!-- 仅测试构建：-p:EnableFaultInjection=true 才编入故障注入入口。正式包不传该属性。 -->
++  <PropertyGroup Condition="'$(EnableFaultInjection)' == 'true'">
++    <DefineConstants>$(DefineConstants);TEST_FAULT_INJECTION</DefineConstants>
    </PropertyGroup>
  
  </Project>
@@ -546,10 +598,10 @@ index 0000000..c51d702
 +    }
 +}
 diff --git a/src/LockScreenWallpaper/TrayApplicationContext.cs b/src/LockScreenWallpaper/TrayApplicationContext.cs
-index c92c288..899f853 100644
+index c92c288..696c81d 100644
 --- a/src/LockScreenWallpaper/TrayApplicationContext.cs
 +++ b/src/LockScreenWallpaper/TrayApplicationContext.cs
-@@ -1,209 +1,564 @@
+@@ -1,209 +1,578 @@
  using Microsoft.Win32;
  using System.Diagnostics;
 +using System.Drawing;
@@ -1027,6 +1079,8 @@ index c92c288..899f853 100644
 +                {
 +                    Volatile.Write(ref _lockObservedTick, now);
 +                    Volatile.Write(ref _unlockObservedTick, 0);
++                    // 上一轮的解锁通知不能拿来和本轮锁定比较。
++                    Volatile.Write(ref _lastUnlockNotifyTick, -1);
 +                    _fallbackShowAttempts = 0;
 +                    _fallbackFailureLogged = false;
 +                    _unlockResidualSince = 0;
@@ -1035,6 +1089,8 @@ index c92c288..899f853 100644
 +                {
 +                    Volatile.Write(ref _unlockObservedTick, now);
 +                    Volatile.Write(ref _lockObservedTick, 0);
++                    // 上一轮的锁定通知不能拿来和本轮解锁比较。
++                    Volatile.Write(ref _lastLockNotifyTick, -1);
 +                    _unlockResidualSince = 0;
 +                }
 +
@@ -1158,9 +1214,21 @@ index c92c288..899f853 100644
 +        long delay = Environment.TickCount64 - queuedAt;
  
 -        if (enabled)
-+        if (expectedLocked is bool expected)
++#if TEST_FAULT_INJECTION
++        if (FaultInjection.DelayQueuedActionsMs > 0
++            && string.Equals(label, "watchdog-cleanup", StringComparison.Ordinal))
          {
 -            key.SetValue(RunValueName, $"\"{Application.ExecutablePath}\"");
++            Log.Write($"  [{label}] TEST: delaying queued action {FaultInjection.DelayQueuedActionsMs} ms before state check");
++            Thread.Sleep(FaultInjection.DelayQueuedActionsMs);
++            delay = Environment.TickCount64 - queuedAt;
+         }
+-        else
++#endif
++
++        if (expectedLocked is bool expected)
+         {
+-            key.DeleteValue(RunValueName, throwOnMissingValue: false);
 +            if (SessionStateProbe.TryGetLocked(out bool nowLocked, out _))
 +            {
 +                if (nowLocked != expected)
@@ -1174,8 +1242,7 @@ index c92c288..899f853 100644
 +            {
 +                Log.Write($"  [{label}] state probe failed; executing anyway (queue delay {delay} ms)");
 +            }
-         }
--        else
++        }
 +
 +        try
 +        {
@@ -1183,8 +1250,7 @@ index c92c288..899f853 100644
 +            action();
 +        }
 +        catch (Exception ex)
-         {
--            key.DeleteValue(RunValueName, throwOnMissingValue: false);
++        {
 +            Log.Write($"[{label}] UI action failed: {ex}");
          }
      }

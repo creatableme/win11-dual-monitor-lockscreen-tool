@@ -121,17 +121,68 @@
 用户肉眼确认：时钟阶段和密码框阶段均铺满副屏。解锁后可见大窗口 0；
 从托盘左键打开界面成功，托盘 PID `21036` 自 10:48:53 未重启。
 
-## 三、产物与状态
+## 三、0.3.4 产物（异常场景验收时）
 
 - 安装包：`dist\DualLockScreen-Setup-0.3.4-win-x64-offline.exe`
 - SHA-256：`341cc7b79ce506fa08659853d4a6ce81fbc6723ad8ebb721d0cd2d6af97e3f4d`
 - Microzello：`1.0.1.998`，签名 `Valid`
-- 测试故障文件已删除；当前托盘 `faults=none`
-- 两份真实配置哈希：`65CEF4E0…` / `358D0E9A…`；修改时间仍为 2026-11-19 19:01:06，
-  本轮打开界面未写入
+- 测试故障文件已删除；托盘 `faults=none`
+- 两份真实配置哈希：`65CEF4E0…` / `358D0E9A…`；修改时间仍为 2026-11-19 19:01:06
 
-## 四、边界
+## 四、0.3.5 正式包：隔离故障注入与过期动作实证
 
-- 场景 A–C 通过 `test-faults.txt` 注入；正常安装不创建该文件，行为与 0.3.3 相同。
-- 快速锁解未强制制造过期排队动作，`SKIPPED` 分支为代码路径验证，不是本次日志实证。
-- 干净机断网首次安装未执行，留待下一步。
+### 故障注入只留在测试构建
+
+- `FaultInjection.cs` 整体放在 `#if TEST_FAULT_INJECTION` 内；正式构建不传
+  `-p:EnableFaultInjection=true`，使用只返回 false 的空实现。
+- 正式 DLL（构建产物与安装后文件）检索 `test-faults`、`LSW_TEST`、`skip-unlock`、
+  `delay-queued`、`fail-first-close` 均为 **未命中**（UTF-16 与 ASCII 都查过）。
+- 测试 DLL 含上述字符串，测试构建通过 `-p:EnableFaultInjection=true` 单独发布，
+  不进入安装包。
+- 测试构建为了能 detached 运行，嵌入 `uiAccess=false` 的测试清单；正式包仍为
+  `uiAccess=true`，由安装器签名。
+
+### 过期动作：排队后改变会话状态，再放行
+
+测试构建注入 `fail-first-close,delay-queued=6000`：第一次解锁关闭失败，
+看门狗排队清理；清理动作在 UI 线程先睡眠 6 秒，期间再次锁定，醒来后复核状态。
+
+```
+11:28:28.285    TEST: simulating first close failure (window left alive)
+11:28:28.383    overlay hidden (before=1, remaining=1, stubborn=1, reason=SessionUnlock)
+11:28:30.014    [watchdog-cleanup] TEST: delaying queued action 6000 ms before state check
+11:28:31.011  watchdog: state -> LOCKED (...)
+11:28:36.028    [watchdog-cleanup] SKIPPED: session is LOCKED, expected UNLOCKED (queue delay 6016 ms)
+11:28:36.037    retrying 1 stubborn overlay(s), reason=Rebuild
+11:28:36.120      overlay shown hwnd=0x61079C ...
+11:28:36.122  SessionLock notified (... probe observed the state 5110 ms earlier (notification late))
+11:28:43.252      overlay close took 78 ms, windowAlive=False
+11:28:43.305    overlay hidden (before=1, remaining=0, stubborn=0) in 140 ms
+```
+
+结果：过期的解锁清理动作被 `SKIPPED`，随后锁定动作补建覆盖层；第二次解锁关闭成功，
+`remaining=0`，可见大窗口 0。迟到的锁定通知也在 `SessionLock notified` 行中如实标出。
+
+### 最终 0.3.5 正常 Win+L 与托盘
+
+```
+11:31:22.155  SessionLock notified
+11:31:22.355    overlay state after show: active=1, stubborn=0 in 187 ms
+11:31:28.059  SessionUnlock notified
+11:31:28.248      overlay close took 156 ms, windowAlive=False
+11:31:28.277    overlay hidden (before=1, remaining=0, stubborn=0) in 187 ms
+```
+
+- 用户肉眼确认：时钟阶段和密码框阶段均铺满副屏；解锁后可见大窗口 0。
+- 从托盘左键打开界面成功（GUI PID `33152`），关闭后托盘继续运行；
+  托盘 PID `37696` 自 11:30:54 未重启。
+- 托盘 `1.0.1.999`，签名 `Valid`，签名者 `CN=LockScreenWallpaper Local Dev`
+  （指纹 `2443F5B0…`）；安装器本身 `NotSigned`，两者不是一回事。
+- 包哈希：`621d7f11ec0548cc21dfc1538060cf3738dfcd501f09f7ea717e192e30bbbe58`。
+
+## 五、边界
+
+- 异常场景 A–C 与过期动作使用测试构建 + `test-faults.txt`；正式包已排除全部入口。
+- 测试构建使用 `uiAccess=false` 以便 detached 运行；正式托盘仍由安装器签名并提供 uiAccess，
+  正常 Win+L 已按正式组件验收。
+- 干净机断网首次安装未执行，验收清单见 `docs\clean-machine-acceptance.md`。
