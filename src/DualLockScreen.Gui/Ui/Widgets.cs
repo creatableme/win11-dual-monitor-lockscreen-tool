@@ -11,6 +11,7 @@ internal class CardPanel : TableLayoutPanel
 {
     private readonly Label _titleLabel = new();
     private readonly Label _hintLabel = new();
+    private readonly TableLayoutPanel _headerPanel;
 
     public CardPanel()
     {
@@ -46,6 +47,7 @@ internal class CardPanel : TableLayoutPanel
             BackColor = UiTheme.Surface,
             Margin = new Padding(0),
         };
+        _headerPanel = header;
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -87,6 +89,19 @@ internal class CardPanel : TableLayoutPanel
             _hintLabel.Text = value;
             _hintLabel.Visible = !string.IsNullOrWhiteSpace(value);
         }
+    }
+
+    /// <summary>同时设置提示文字与颜色，用于「当前壁纸 / 待应用 / 无法确认」状态。</summary>
+    public void SetHeaderHint(string text, Color color)
+    {
+        HeaderHint = text;
+        _hintLabel.ForeColor = color;
+    }
+
+    /// <summary>隐藏标题区（用于只需要内容、不需要卡头的操作卡）。</summary>
+    public void SetHeaderVisible(bool visible)
+    {
+        _headerPanel.Visible = visible;
     }
 
     /// <summary>往卡片内容区追加一行，行高由控件自身决定。</summary>

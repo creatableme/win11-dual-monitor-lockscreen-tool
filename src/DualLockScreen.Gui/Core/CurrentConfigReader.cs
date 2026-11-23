@@ -190,7 +190,7 @@ public static class CurrentConfigReader
         }
         catch (Exception ex)
         {
-            return new CurrentStageConfig { Error = "Microzello 配置读取失败：" + ex.Message };
+            return new CurrentStageConfig { Error = "Microzello 配置读取失败：" + SanitizePath(ex.Message, path) };
         }
     }
 
@@ -263,7 +263,7 @@ public static class CurrentConfigReader
         }
         catch (Exception ex)
         {
-            return new CurrentStageConfig { Error = "VoidVolker 配置读取失败：" + ex.Message };
+            return new CurrentStageConfig { Error = "VoidVolker 配置读取失败：" + SanitizePath(ex.Message, path) };
         }
     }
 
@@ -298,5 +298,11 @@ public static class CurrentConfigReader
         {
             return null;
         }
+    }
+
+    /// <summary>界面只展示文件名，避免读回错误把完整用户路径带到截图和提示里。</summary>
+    private static string SanitizePath(string message, string path)
+    {
+        return message.Replace(path, Path.GetFileName(path), StringComparison.OrdinalIgnoreCase);
     }
 }

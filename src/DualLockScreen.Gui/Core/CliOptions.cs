@@ -21,6 +21,15 @@ public sealed class CliOptions
     /// <summary>仅验证用：应用开始后延迟调用一次 LoadImage，验证待应用图片不会被换掉。</summary>
     public string? TestSelectDuringApplyPath { get; private set; }
 
+    /// <summary>仅验证用：模拟启动预检场景（目前支持 no-secondary）。</summary>
+    public string? TestStartup { get; private set; }
+
+    /// <summary>仅验证/截图用：启动时展开「诊断详情」。</summary>
+    public bool ExpandDiagnostics { get; private set; }
+
+    /// <summary>仅截图用：把完整诊断卡片导出为 PNG（不受滚动视口裁切）。</summary>
+    public string? DiagnosticsScreenshotPath { get; private set; }
+
     /// <summary>只要出现过 --elevated-set-wallpaper 就算进入提权模式，参数缺失也要按错误返回，不落回界面。</summary>
     public bool ElevatedMode { get; private set; }
     public int ScreenshotDelayMs { get; private set; } = 1400;
@@ -85,6 +94,15 @@ public sealed class CliOptions
                 case "--test-select-during-apply":
                     options.TestSelectDuringApplyPath = Next(args, ref i);
                     break;
+                case "--test-startup":
+                    options.TestStartup = Next(args, ref i);
+                    break;
+                case "--expand-diagnostics":
+                    options.ExpandDiagnostics = true;
+                    break;
+                case "--screenshot-diagnostics":
+                    options.DiagnosticsScreenshotPath = Next(args, ref i);
+                    break;
                 case "--help":
                 case "-h":
                 case "/?":
@@ -128,6 +146,10 @@ public sealed class CliOptions
           --test-select-during-apply <图片>
                                  仅与 --config-root 同用：应用开始后延迟尝试选这张图，
                                  验证待应用图片不会被换掉
+          --test-startup <模式>  仅验证用：模拟启动预检场景；目前支持 no-secondary
+          --expand-diagnostics   仅验证/截图用：启动时展开「诊断详情」
+          --screenshot-diagnostics <文件>
+                                 仅截图用：导出完整诊断卡片 PNG，不受滚动视口裁切
           --elevated-set-wallpaper <png>
                                  提权子进程入口：只写固定路径的 VoidVolker 配置，
                                  且只接受固定输出目录内的 PNG；不接受 --config-root
