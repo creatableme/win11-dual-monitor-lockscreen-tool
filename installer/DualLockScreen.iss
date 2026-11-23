@@ -1,5 +1,5 @@
 ﻿#define MyAppName "双屏锁屏壁纸"
-#define MyAppVersion "0.3.1"
+#define MyAppVersion "0.3.2"
 #define MyAppPublisher "DualLockScreen"
 #define MyAppExeName "DualLockScreen.exe"
 #define PayloadRoot "..\work\offline-installer\payload"

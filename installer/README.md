@@ -1,6 +1,6 @@
 # Windows 11 x64 离线安装包
 
-一个 EXE，断网可装。0.3.1 起不再携带 .NET 9（已于 2026-11-10 结束支持），
+一个 EXE，断网可装。当前版本不再携带 .NET 9（已于 2026-11-10 结束支持），
 两个副屏组件都改为用 .NET 10 LTS 从固定源码构建。
 
 ## 包内固定内容
@@ -8,7 +8,7 @@
 | 内容 | 来源 / 版本 | 说明 |
 |---|---|---|
 | 主程序 | 当前仓库提交，自包含单文件 | 不依赖机器上的 .NET |
-| Microzello | 上游提交 `f00973029b9195766e02167783a4f2e4f6422ef0` + `installer\patches\microzello-tray.patch` | 仅把目标框架改为 `net10.0-windows`，并加入托盘集成；FileVersion `1.0.1.995` |
+| Microzello | 上游提交 `f00973029b9195766e02167783a4f2e4f6422ef0` + `installer\patches\microzello-tray.patch` | 仅把目标框架改为 `net10.0-windows`，并加入托盘集成；FileVersion `1.0.1.996` |
 | VoidVolker | 标签 `1.0.1.993`（提交 `12e69edb…`） | `LockScreen` / `Wallpaper` / `Lib` 用 .NET 10 重建；`LogonService` 取自官方 7z（上游未公开其源码） |
 | .NET 10 Desktop Runtime | `10.0.15` x64 | Microsoft 签名；仅在本机缺少 `Microsoft.WindowsDesktop.App 10.x` 时安装 |
 
@@ -25,9 +25,9 @@
 1. 校验 Windows 11 x64、管理员权限、`checksums.sha256`（33 个文件）。
 2. 缺少 `Microsoft.WindowsDesktop.App 10.x` 时静默安装随包的 .NET 10 Desktop Runtime。
 3. **Microzello**
-   - 已有签名有效、`runtimeconfig` 为 `net10.0` 且 FileVersion ≥ `1.0.1.995` 的安装：
+   - 已有签名有效、`runtimeconfig` 为 `net10.0` 且 FileVersion ≥ `1.0.1.996` 的安装：
      复用，不重签、不动配置。
-   - 版本低于 `1.0.1.995`（例如旧包只有托盘预览），或签名/runtimeconfig 不满足：
+   - 版本低于 `1.0.1.996`（例如旧包只有托盘预览），或签名/runtimeconfig 不满足：
      结束旧进程、备份目录、复制新载荷；生成/复用本机代码签名证书，
      导入 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`，重新签名并验证 `Valid`。
 4. **VoidVolker**
@@ -58,6 +58,15 @@
 副屏两阶段会分别预览；文件缺失、读取失败、两阶段不是同一张原图都会如实提示。
 `--config-root` 临时模式不读取真实主屏，只读临时目录里的两份配置。
 
+## 应用后的界面状态
+
+- 副屏与主屏全部成功：清除「待应用」、释放待应用图片，并只读刷新当前配置；不关窗、不重开。
+- 副屏成功、主屏失败或待确认：结果拆成「副屏：已应用」和「主屏：设置失败/待确认（可重试）」两行，
+  保留本次图片与「重试主屏」按钮；重试只写主屏，不重写副屏。
+- 副屏失败：按回滚结果显示「未应用（已回滚）」或「未完成，需人工检查」，主屏标为未尝试。
+- 临时配置模式（`--config-root`）默认跳过主屏；`--primary-set-test` 仅供界面状态机验证，
+  不调用真实锁屏接口，不带 `--config-root` 时忽略。
+
 ## 托盘集成（本次修复）
 
 Microzello 的托盘不再承担壁纸设置或预览：
@@ -74,6 +83,12 @@ Microzello 的托盘不再承担壁纸设置或预览：
 - 托盘用 Explorer 启动界面，避免把 uiAccess 令牌继承给界面进程；界面以普通用户权限运行，
   打开不触发 UAC。
 - 真实锁屏仍由 `SessionLock` 显示覆盖层、`SessionUnlock` 清理，两阶段（时钟/密码框）不变。
+- 覆盖层只在 WinForms UI 线程创建/销毁，`SessionSwitch` 事件线程只入队；日志记录
+  通知到达、UI 线程开始处理（含队列延迟）、每个覆盖层的关闭耗时与 `windowAlive`。
+- 新增会话状态看门狗（`WTSQuerySessionInformation`，500ms）：解锁后覆盖层仍在时，
+  宽限 1.2 秒后强制清理；锁定后 2 秒仍无覆盖层时重试一次。日志用
+  `watchdog: state -> LOCKED/UNLOCKED` 与 `notified` 两行对照，可区分通知未到、
+  处理迟到和清理失败。
 
 安装状态记录在 `C:\ProgramData\DualLockScreen\install-state.json`：
 本次新增的证书指纹/存储区、服务名/ImagePath、组件文件清单、用户启动项、GUI 指针注册表值。
@@ -95,11 +110,11 @@ Microzello 的托盘不再承担壁纸设置或预览：
 
 1. 克隆/检出两个固定提交并校验 HEAD；
 2. 在干净检出的 Microzello 上应用 `installer\patches\microzello-tray.patch`，
-   再校验 FileVersion 为 `1.0.1.995`（补丁丢失会直接构建失败）；
+   再校验 FileVersion 为 `1.0.1.996`（补丁丢失会直接构建失败）；
 3. 校验官方 VoidVolker 7z 的 SHA-256 后再解包；
 4. 用 .NET 10 重建 Microzello 与 VoidVolker；
 5. 组装 `work\offline-installer\payload`，生成 `checksums.sha256`；
-6. 编译 `installer\DualLockScreen.iss`，输出 `dist\DualLockScreen-Setup-0.3.1-win-x64-offline.exe`。
+6. 编译 `installer\DualLockScreen.iss`，输出 `dist\DualLockScreen-Setup-0.3.2-win-x64-offline.exe`。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1

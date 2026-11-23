@@ -1,0 +1,4 @@
+# 补丁文件天然包含以空格开头的上下文行（如空行），
+# 不对其做 whitespace 检查，避免 git diff --check 误报。
+*.patch -whitespace
+*.diff -whitespace

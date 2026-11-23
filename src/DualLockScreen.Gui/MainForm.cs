@@ -1,4 +1,4 @@
-using System.Drawing.Imaging;
+﻿using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using DualLockScreen.Core;
 using DualLockScreen.Ui;
@@ -32,6 +32,12 @@ public sealed class MainForm : Form
     private bool _hasPendingSelection;
     private int _configReadGeneration;
 
+    // 应用结果按副屏 / 主屏分开记录：副屏写入成功但主屏失败时，界面不重开也能看清各自状态。
+    private string? _lastAppliedPath;
+    private bool _secondaryAppliedForPending;
+    private bool _primaryNeedsRetry;
+    private int _primarySetAttempts;
+
     private readonly ScreenPreview _primaryPreview = new();
     private readonly ScreenPreview _secondaryPreview = new();
     private readonly ScreenPreview _secondaryPasswordPreview = new();
@@ -45,7 +51,11 @@ public sealed class MainForm : Form
     private readonly Label _configStatus = new();
     private readonly Label _fitHint = new();
     private readonly Label _outputPath = new();
+    private readonly TableLayoutPanel _applyResults = new();
+    private readonly Label _resultSecondary = new();
+    private readonly Label _resultPrimary = new();
     private readonly RoundedButton _applyButton = new();
+    private readonly RoundedButton _retryPrimaryButton = new();
     private readonly RoundedButton _lockButton = new();
     private readonly ToolTip _toolTip = new();
 
@@ -486,7 +496,9 @@ public sealed class MainForm : Form
     private void SyncPreviewHeightCore()
     {
         double scale = DeviceDpi / 96.0;
-        int minPreview = (int)Math.Round(210 * scale);
+        // 显示应用结果时底部卡片会多出两行，预览基准高度相应让位，避免结果被状态栏挡住。
+        int basePreview = _applyResults.Visible ? 168 : 210;
+        int minPreview = (int)Math.Round(basePreview * scale);
         int maxPreview = (int)Math.Round(520 * scale);
 
         int slack = _scroll!.ClientSize.Height - _content!.Height;
@@ -723,6 +735,33 @@ public sealed class MainForm : Form
         _outputPath.Text = "副屏裁切输出：—";
         _outputPath.Margin = new Padding(0, 0, 0, 8);
 
+        // 应用结果分两行：副屏与主屏各自独立，避免“副屏成功、主屏失败”被一句总述掩盖。
+        _applyResults.ColumnCount = 1;
+        _applyResults.RowCount = 2;
+        _applyResults.Dock = DockStyle.Top;
+        _applyResults.AutoSize = true;
+        _applyResults.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _applyResults.BackColor = UiTheme.Surface;
+        _applyResults.Margin = new Padding(0, 0, 0, 8);
+        _applyResults.Visible = false;
+        _applyResults.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _applyResults.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        _resultSecondary.AutoSize = true;
+        _resultSecondary.Font = UiTheme.Small;
+        _resultSecondary.ForeColor = UiTheme.Muted;
+        _resultSecondary.Text = "副屏：—";
+        _resultSecondary.Margin = new Padding(0, 0, 0, 2);
+
+        _resultPrimary.AutoSize = true;
+        _resultPrimary.Font = UiTheme.Small;
+        _resultPrimary.ForeColor = UiTheme.Muted;
+        _resultPrimary.Text = "主屏：—";
+        _resultPrimary.Margin = new Padding(0);
+
+        _applyResults.Controls.Add(_resultSecondary, 0, 0);
+        _applyResults.Controls.Add(_resultPrimary, 0, 1);
+
         var actions = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
@@ -741,6 +780,14 @@ public sealed class MainForm : Form
         _applyButton.Enabled = false;
         _applyButton.Margin = new Padding(0, 0, 8, 0);
         _applyButton.Click += (_, _) => ApplyToBothScreens();
+
+        _retryPrimaryButton.Text = "重试主屏";
+        _retryPrimaryButton.Width = 98;
+        _retryPrimaryButton.Height = 34;
+        _retryPrimaryButton.Filled = true;
+        _retryPrimaryButton.Visible = false;
+        _retryPrimaryButton.Margin = new Padding(0, 0, 8, 0);
+        _retryPrimaryButton.Click += (_, _) => _ = RetryPrimaryAsync();
 
         _lockButton.Text = "锁屏测试";
         _lockButton.Width = 94;
@@ -765,6 +812,7 @@ public sealed class MainForm : Form
         };
 
         actions.Controls.Add(_applyButton);
+        actions.Controls.Add(_retryPrimaryButton);
         actions.Controls.Add(_lockButton);
         actions.Controls.Add(refreshButton);
 
@@ -779,6 +827,7 @@ public sealed class MainForm : Form
         card.AddRow(_imageMeta);
         card.AddRow(_configStatus);
         card.AddRow(_outputPath);
+        card.AddRow(_applyResults);
         card.AddRow(_fitHint);
         card.AddRow(actions);
         return card;
@@ -1022,7 +1071,7 @@ public sealed class MainForm : Form
         return string.IsNullOrEmpty(status.Note) ? "配置：" + path : "配置：" + path + " · " + status.Note;
     }
 
-    private async Task RestoreCurrentConfigAsync()
+    private async Task RestoreCurrentConfigAsync(string? completedStatus = null)
     {
         if (_hasPendingSelection)
         {
@@ -1056,6 +1105,33 @@ public sealed class MainForm : Form
         }
 
         ApplyCurrentSnapshot(snapshot);
+
+        if (completedStatus is not null)
+        {
+            // 应用完成后的收尾：刷新成功也要如实标出读回异常，不能把警告盖成成功。
+            bool problem = HasCurrentConfigProblem();
+            SetStatus(
+                problem ? completedStatus + " 但读取当前配置时发现异常，请查看上方说明。" : completedStatus,
+                problem ? StatusTone.Warning : StatusTone.Ok);
+        }
+    }
+
+    private bool HasCurrentConfigProblem()
+    {
+        if (_currentSnapshot is null)
+        {
+            return true;
+        }
+
+        // 临时配置模式本来就不读取真实主屏，这是预期状态，不算读取异常。
+        bool primaryProblem = !_currentSnapshot.IsTemporary
+            && (_currentSnapshot.Primary.Error is not null || _currentPrimaryError is not null);
+
+        return primaryProblem
+            || _currentSnapshot.Clock.Error is not null
+            || _currentSnapshot.Password.Error is not null
+            || _currentClockError is not null
+            || _currentPasswordError is not null;
     }
 
     private void ApplyCurrentSnapshot(CurrentConfigSnapshot snapshot)
@@ -1143,6 +1219,17 @@ public sealed class MainForm : Form
 
     private void UpdateConfigStatus()
     {
+        if (_secondaryAppliedForPending)
+        {
+            // 副屏已写入本次图片，但主屏未完成：此时“当前配置”已不是启动时读到的旧值，
+            // 不再展示旧快照，避免把应用前的配置当成当前配置。
+            _configStatus.Text = "副屏配置已写入本次图片；主屏尚未完成。"
+                + Environment.NewLine
+                + "主屏重试成功后会重新只读读取当前配置。";
+            _toolTip.SetToolTip(_configStatus, _imagePath is null ? string.Empty : _paths.Format(_imagePath));
+            return;
+        }
+
         if (_currentSnapshot is null)
         {
             _configStatus.Text = _hasPendingSelection
@@ -1276,6 +1363,14 @@ public sealed class MainForm : Form
 
         if (_imagePath is null)
         {
+            if (_lastAppliedPath is not null)
+            {
+                string appliedPath = _context.BuildFittedPath(_secondary, _lastAppliedPath);
+                _outputPath.Text = "副屏裁切输出（当前配置）：" + _paths.Format(appliedPath);
+                _toolTip.SetToolTip(_outputPath, _paths.Format(appliedPath));
+                return;
+            }
+
             _outputPath.Text = "副屏裁切输出：当前配置只读，选择新图片后才生成";
             _toolTip.SetToolTip(_outputPath, string.Empty);
             return;
@@ -1288,8 +1383,20 @@ public sealed class MainForm : Form
 
     private void UpdateActionState()
     {
-        bool canApply = !_applying && _sourceImage is not null && _secondary is not null && _secondaryCandidates.Count <= 1;
+        bool canApply = !_applying
+            && _hasPendingSelection
+            && !_secondaryAppliedForPending
+            && _sourceImage is not null
+            && _secondary is not null
+            && _secondaryCandidates.Count <= 1;
         _applyButton.Enabled = canApply;
+
+        _retryPrimaryButton.Visible = _primaryNeedsRetry && _hasPendingSelection;
+        _retryPrimaryButton.Enabled = !_applying
+            && _primaryNeedsRetry
+            && _hasPendingSelection
+            && _imagePath is not null;
+        _applyButton.Text = _secondaryAppliedForPending ? "副屏已应用" : "应用到双屏";
     }
 
     private void RegenerateFitted()
@@ -1348,6 +1455,14 @@ public sealed class MainForm : Form
         _imagePath = Path.GetFullPath(path);
         _hasPendingSelection = true;
         _configReadGeneration++;
+
+        // 新选图片重新走完整流程：上一次“副屏已应用 / 主屏待重试”的状态不再适用。
+        _secondaryAppliedForPending = false;
+        _primaryNeedsRetry = false;
+        _primarySetAttempts = 0;
+        _applyButton.Text = "应用到双屏";
+        _retryPrimaryButton.Visible = false;
+        _applyResults.Visible = false;
 
         _imageName.Text = "待应用：" + Path.GetFileName(_imagePath);
         _toolTip.SetToolTip(_imageName, _paths.Format(_imagePath));
@@ -1429,25 +1544,16 @@ public sealed class MainForm : Form
 
             bool temporary = _context.IsTemporary;
             PrimarySetResult? primary = null;
-            if (outcome.Success && !temporary)
+            if (outcome.Success)
             {
-                // 副屏已写入成功，再异步设置主屏；等待期间窗口保持响应，按钮已禁用。
-                UseWaitCursor = true;
-                try
+                // 临时配置默认不碰真实主屏；只有显式测试开关才模拟主屏结果。
+                if (!temporary || _options.PrimarySetTestMode is not null)
                 {
-                    primary = await PrimaryLockScreen.SetImageAsync(plan.SourceImagePath);
-                }
-                finally
-                {
-                    if (!IsDisposed)
+                    primary = await RunPrimarySetAsync(plan.SourceImagePath);
+                    if (IsDisposed)
                     {
-                        UseWaitCursor = false;
+                        return;
                     }
-                }
-
-                if (IsDisposed)
-                {
-                    return;
                 }
             }
 
@@ -1455,6 +1561,11 @@ public sealed class MainForm : Form
             {
                 bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
                 SetStatus(outcome.Summary, needsAttention ? StatusTone.Warning : StatusTone.Idle);
+                SetApplyResults(
+                    needsAttention ? "副屏：未完成，需人工检查" : "副屏：未应用（已取消）",
+                    "主屏：未尝试",
+                    needsAttention ? StatusTone.Warning : StatusTone.Idle,
+                    StatusTone.Idle);
 
                 string body = outcome.Summary;
                 if (outcome.NotRestored.Count > 0)
@@ -1473,69 +1584,85 @@ public sealed class MainForm : Form
 
             if (outcome.Success)
             {
-                string summary;
-                StatusTone tone = StatusTone.Ok;
-                string? primaryWarning = null;
-                string dialogTitle = "应用成功，但有提醒";
+                var messages = new List<string>();
+                string? dialogTitle = null;
                 MessageBoxIcon dialogIcon = MessageBoxIcon.Information;
 
-                if (temporary)
+                if (temporary && primary is null)
                 {
                     // 临时配置只验证副屏，绝不碰真实主屏锁屏图。
-                    summary = "临时配置验证完成（未修改真实主屏锁屏图）：" + outcome.Summary;
                     _primaryApiBadge.Text = "临时跳过";
                     _primaryApiBadge.ForeColor = UiTheme.Idle;
-                    dialogTitle = "临时配置验证完成，但有提醒";
+                    SetApplyResults(
+                        "副屏：已应用（临时验证）",
+                        "主屏：临时配置跳过",
+                        StatusTone.Ok,
+                        StatusTone.Idle);
+
+                    await CompleteApplyAndRefreshAsync(
+                        "已应用：副屏配置已生效（临时模式未改主屏）；界面已刷新为当前配置。");
                 }
                 else if (primary is { State: PrimarySetState.Success })
                 {
-                    summary = outcome.Summary + " 主屏锁屏图已同步。";
                     _primaryApiBadge.Text = "已同步";
                     _primaryApiBadge.ForeColor = UiTheme.Success;
-                }
-                else if (primary is { State: PrimarySetState.Unconfirmed })
-                {
-                    summary = "副屏已应用，主屏状态待确认。";
-                    tone = StatusTone.Warning;
-                    _primaryApiBadge.Text = "待确认";
-                    _primaryApiBadge.ForeColor = UiTheme.Warning;
-                    primaryWarning = primary.Message + "\n" + primary.Detail
-                        + "\n\n副屏配置已经生效；请按 Win+L 肉眼确认主屏，"
-                        + "或再点一次「应用到双屏」重试。";
-                    dialogTitle = "副屏已应用，主屏待确认";
-                    dialogIcon = MessageBoxIcon.Warning;
+                    SetApplyResults("副屏：已应用", "主屏：已同步", StatusTone.Ok, StatusTone.Ok);
+
+                    await CompleteApplyAndRefreshAsync(
+                        "已应用：副屏与主屏均已生效；界面已刷新为当前配置。");
                 }
                 else
                 {
-                    summary = "副屏已应用，但主屏锁屏图设置失败。";
-                    tone = StatusTone.Warning;
-                    _primaryApiBadge.Text = "设置失败";
+                    // 副屏成功、主屏未完成：保留本次待应用图片与“重试主屏”入口，
+                    // 不清空预览，也不谎报整体成功。
+                    bool unconfirmed = primary is { State: PrimarySetState.Unconfirmed };
+                    _secondaryAppliedForPending = true;
+                    _primaryNeedsRetry = true;
+                    _primaryApiBadge.Text = unconfirmed ? "待确认" : "设置失败";
                     _primaryApiBadge.ForeColor = UiTheme.Warning;
-                    primaryWarning = (primary?.Message ?? "主屏接口没有返回结果")
-                        + "\n" + (primary?.Detail ?? string.Empty)
-                        + "\n\n副屏配置已经生效；可以再点一次「应用到双屏」重试主屏，"
-                        + "或在「设置 → 个性化 → 锁屏界面」手动选择同一张原图。";
-                    dialogTitle = "副屏已应用，主屏未完成";
+                    SetApplyResults(
+                        "副屏：已应用（时钟原图 / 密码框裁切副本）",
+                        unconfirmed ? "主屏：待确认（可重试）" : "主屏：设置失败（可重试）",
+                        StatusTone.Ok,
+                        StatusTone.Warning);
+
+                    _imageName.Text = "已应用副屏，主屏待重试：" + Path.GetFileName(_imagePath);
+                    _imageMeta.Text = "副屏配置已写入；主屏未完成，点「重试主屏」不会重写副屏";
+                    UpdateConfigStatus();
+                    UpdateActionState();
+                    SetStatus(
+                        unconfirmed
+                            ? "副屏已应用；主屏待确认，可点「重试主屏」。"
+                            : "副屏已应用；主屏设置失败，可点「重试主屏」。",
+                        StatusTone.Warning);
+
+                    dialogTitle = unconfirmed ? "副屏已应用，主屏待确认" : "副屏已应用，主屏未完成";
                     dialogIcon = MessageBoxIcon.Warning;
+                    messages.Add((primary?.Message ?? "主屏接口没有返回结果")
+                        + "\n" + (primary?.Detail ?? string.Empty)
+                        + "\n\n副屏配置已经生效；点「重试主屏」只重试主屏，不会重写副屏。"
+                        + "也可以在「设置 → 个性化 → 锁屏界面」手动选择同一张原图。");
                 }
 
-                SetStatus(summary, tone);
-
-                var messages = new List<string>();
-                if (primaryWarning is not null)
-                {
-                    messages.Add(primaryWarning);
-                }
                 messages.AddRange(outcome.Warnings);
                 if (messages.Count > 0)
                 {
-                    MessageBox.Show(this, string.Join("\n\n", messages), dialogTitle,
-                        MessageBoxButtons.OK, dialogIcon);
+                    MessageBox.Show(this, string.Join("\n\n", messages),
+                        dialogTitle ?? "应用成功，但有提醒",
+                        MessageBoxButtons.OK,
+                        dialogTitle is null ? MessageBoxIcon.Information : dialogIcon);
                 }
             }
             else
             {
+                bool needsAttention = outcome.NotRestored.Count > 0 || outcome.NeedsManualCheck.Count > 0;
                 SetStatus(outcome.Summary, StatusTone.Warning);
+                SetApplyResults(
+                    needsAttention ? "副屏：未完成，需人工检查" : "副屏：未应用（已回滚）",
+                    "主屏：未尝试（副屏未成功）",
+                    needsAttention ? StatusTone.Warning : StatusTone.Idle,
+                    StatusTone.Idle);
+
                 string body = outcome.Summary;
                 if (outcome.NotRestored.Count > 0)
                 {
@@ -1571,6 +1698,163 @@ public sealed class MainForm : Form
                 UpdateActionState();
             }
         }
+    }
+
+    private void SetApplyResults(string secondary, string primary, StatusTone secondaryTone, StatusTone primaryTone)
+    {
+        _resultSecondary.Text = secondary;
+        _resultSecondary.ForeColor = UiTheme.ToneColor(secondaryTone);
+        _resultPrimary.Text = primary;
+        _resultPrimary.ForeColor = UiTheme.ToneColor(primaryTone);
+        _applyResults.Visible = true;
+        QueueSettledLayout();
+    }
+
+    /// <summary>
+    /// 调用主屏设置。临时配置目录下可用 --primary-set-test 模拟失败/待确认，
+    /// 只影响界面状态机验证，不会调用真实锁屏接口。
+    /// </summary>
+    private async Task<PrimarySetResult> RunPrimarySetAsync(string imagePath)
+    {
+        UseWaitCursor = true;
+        try
+        {
+            string? testMode = _context.IsTemporary ? _options.PrimarySetTestMode : null;
+            if (!string.IsNullOrWhiteSpace(testMode))
+            {
+                _primarySetAttempts++;
+                await Task.Delay(180);
+                return SimulatePrimaryResult(testMode!, _primarySetAttempts);
+            }
+
+            return await PrimaryLockScreen.SetImageAsync(imagePath);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                UseWaitCursor = false;
+            }
+        }
+    }
+
+    private static PrimarySetResult SimulatePrimaryResult(string mode, int attempt)
+    {
+        bool success = mode switch
+        {
+            "fail-once" => attempt > 1,
+            "unconfirmed-once" => attempt > 1,
+            _ => false,
+        };
+
+        if (success)
+        {
+            return new PrimarySetResult(
+                PrimarySetState.Success,
+                "模拟主屏设置成功",
+                "测试模式：未调用真实锁屏接口。");
+        }
+
+        return mode.StartsWith("unconfirmed", StringComparison.OrdinalIgnoreCase)
+            ? new PrimarySetResult(
+                PrimarySetState.Unconfirmed,
+                "模拟主屏待确认",
+                "测试模式：未调用真实锁屏接口，读回无法确认。")
+            : new PrimarySetResult(
+                PrimarySetState.Error,
+                "模拟主屏设置失败",
+                "测试模式：未调用真实锁屏接口。");
+    }
+
+    /// <summary>
+    /// 副屏已写入、主屏失败或待确认时的重试入口：只重试主屏，不重写副屏配置。
+    /// </summary>
+    private async Task RetryPrimaryAsync()
+    {
+        if (_applying || !_primaryNeedsRetry || !_secondaryAppliedForPending || _imagePath is null)
+        {
+            return;
+        }
+
+        _applying = true;
+        _retryPrimaryButton.Enabled = false;
+        _applyButton.Enabled = false;
+        _lockButton.Enabled = false;
+
+        try
+        {
+            PrimarySetResult result = await RunPrimarySetAsync(_imagePath);
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (result.IsSuccess)
+            {
+                _primaryApiBadge.Text = "已同步";
+                _primaryApiBadge.ForeColor = UiTheme.Success;
+                SetApplyResults("副屏：已应用", "主屏：已同步（重试）", StatusTone.Ok, StatusTone.Ok);
+                await CompleteApplyAndRefreshAsync(
+                    "主屏重试成功：副屏与主屏均已生效；界面已刷新为当前配置。");
+                return;
+            }
+
+            _primaryApiBadge.Text = result.IsUnconfirmed ? "待确认" : "设置失败";
+            _primaryApiBadge.ForeColor = UiTheme.Warning;
+            SetApplyResults(
+                "副屏：已应用",
+                result.IsUnconfirmed ? "主屏：仍待确认（可重试）" : "主屏：重试失败（可重试）",
+                StatusTone.Ok,
+                StatusTone.Warning);
+            SetStatus(
+                (result.IsUnconfirmed ? "主屏仍未确认：" : "主屏重试失败：")
+                + result.Message + "。可再次点「重试主屏」。",
+                StatusTone.Warning);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+            {
+                SetStatus("重试主屏时出现异常：" + ex.Message + "；可再次点「重试主屏」。", StatusTone.Warning);
+            }
+        }
+        finally
+        {
+            _applying = false;
+            if (!IsDisposed)
+            {
+                UseWaitCursor = false;
+                _lockButton.Enabled = true;
+                UpdateActionState();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 应用全部完成后：清除「待应用」，释放待应用图片，再只读刷新当前配置。
+    /// 不关闭窗口、不重开界面。
+    /// </summary>
+    private async Task CompleteApplyAndRefreshAsync(string successStatus)
+    {
+        _lastAppliedPath = _imagePath;
+        _hasPendingSelection = false;
+        _secondaryAppliedForPending = false;
+        _primaryNeedsRetry = false;
+
+        _fittedImage?.Dispose();
+        _fittedImage = null;
+        _sourceImage?.Dispose();
+        _sourceImage = null;
+        _imagePath = null;
+
+        // 先让界面脱离「待应用」，再异步读回；读回期间也不会闪回旧图片。
+        _imageName.Text = "当前配置（只读）";
+        _imageMeta.Text = "以下是系统当前配置；选择新图片后才进入「待应用」并允许写入";
+        _configStatus.Text = "当前配置：正在只读读取…";
+        UpdateOutputPath();
+        UpdateActionState();
+
+        await RestoreCurrentConfigAsync(successStatus);
     }
 
     private async void OnPrimaryProbeClicked(object? sender, EventArgs e)

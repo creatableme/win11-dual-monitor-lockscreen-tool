@@ -52,7 +52,7 @@ $payloadChecked = 0
 $microDir = Join-Path $env:ProgramFiles 'LockScreenWallpaper'
 $microExe = Join-Path $microDir 'LockScreenWallpaper.exe'
 # 托盘集成版本；低于此版本的旧包必须替换，不能仅凭“签名有效 + net10”复用。
-$microRequiredVersion = [version]'1.0.1.995'
+$microRequiredVersion = [version]'1.0.1.996'
 
 $voidDir = Join-Path $env:ProgramFiles 'VoidVolker\LockScreen'
 $voidExe = Join-Path $voidDir 'LockScreen.exe'

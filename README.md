@@ -46,7 +46,7 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1
 ```
 
-产物为 `dist\DualLockScreen-Setup-0.3.1-win-x64-offline.exe`。包内是主程序、按固定提交重建的
+产物为 `dist\DualLockScreen-Setup-0.3.2-win-x64-offline.exe`。包内是主程序、按固定提交重建的
 Microzello、VoidVolker 1.0.1.993（.NET 10 重建，LogonService 取自官方 7z）以及
 .NET 10.0.15 Desktop Runtime。33 个载荷文件全部列入 `checksums.sha256`，安装前逐项校验；
 证书、服务、组件文件与当前用户启动项会记录到 `C:\ProgramData\DualLockScreen\install-state.json`，
