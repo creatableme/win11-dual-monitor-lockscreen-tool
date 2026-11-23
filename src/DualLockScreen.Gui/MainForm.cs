@@ -42,9 +42,14 @@ public sealed class MainForm : Form
     private readonly ScreenPreview _primaryPreview = new();
     private readonly ScreenPreview _secondaryPreview = new();
     private readonly ScreenPreview _secondaryPasswordPreview = new();
-    private readonly CardPanel _primaryCard = new();
-    private readonly CardPanel _secondaryCard = new();
+    private readonly Label _primaryState = new();
+    private readonly Label _secondaryState = new();
+    private readonly LinkLabel _primaryPick = new();
+    private readonly LinkLabel _secondaryPick = new();
     private readonly Label _secondaryHint = new();
+    private readonly TableLayoutPanel _previewRow = new();
+    private readonly TableLayoutPanel _primaryColumn = new();
+    private readonly TableLayoutPanel _secondaryColumn = new();
     private readonly Label _primaryInfo = new();
     private readonly Label _secondaryInfo = new();
     private readonly Label _displaySummary = new();
@@ -55,8 +60,8 @@ public sealed class MainForm : Form
     private readonly Label _startupDetails = new();
     private string? _displayLoadError;
 
-    private readonly LinkLabel _diagnosticsToggle = new();
-    private readonly CardPanel _diagnosticsCard = new();
+    private readonly DisclosureAction _diagnosticsToggle = new();
+    private readonly TableLayoutPanel _diagnosticsCard = new();
 
     private readonly Label _imageName = new();
     private readonly Label _imageMeta = new();
@@ -66,9 +71,8 @@ public sealed class MainForm : Form
     private readonly TableLayoutPanel _applyResults = new();
     private readonly Label _resultSecondary = new();
     private readonly Label _resultPrimary = new();
-    private readonly RoundedButton _pickButton = new();
     private readonly RoundedButton _applyButton = new();
-    private readonly RoundedButton _lockButton = new();
+    private readonly TextAction _lockButton = new();
     private readonly ToolTip _toolTip = new();
 
     private readonly StatusDot _microDot = new();
@@ -85,7 +89,7 @@ public sealed class MainForm : Form
     private readonly Label _modeLabel = new();
     private Panel? _scroll;
     private TableLayoutPanel? _content;
-    private Control? _statusBar;
+    private TableLayoutPanel? _footerHost;
 
     /// <summary>窗口校正的防抖计时器：动作停止后才动窗口，拖动过程中不触发。</summary>
     private readonly System.Windows.Forms.Timer _windowGuard = new() { Interval = 180 };
@@ -95,7 +99,7 @@ public sealed class MainForm : Form
     private long _guardNotBefore;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
-    private static readonly Size DesignClientSize = new(1120, 760);
+    private static readonly Size DesignClientSize = new(1120, 560);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -132,12 +136,12 @@ public sealed class MainForm : Form
         _applyService = new ApplyService(_context);
         _paths = new PathDisplay(options.DemoPaths, _context.RootOverride);
 
-        Text = "Windows 11 双屏锁屏壁纸";
+        Text = "双屏锁屏壁纸";
         Font = UiTheme.Body;
         BackColor = UiTheme.Background;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = DesignClientSize;
-        MinimumSize = new Size(780, 420);
+        MinimumSize = new Size(860, 520);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
         DoubleBuffered = true;
@@ -349,14 +353,11 @@ public sealed class MainForm : Form
             return;
         }
 
-        // 最大化还原后窗口会回到最大化前的尺寸；此外 DPI 缩放可能晚于布局一步落地，
-        // 这两种情况都复核一遍，只有真的超出工作区才排队校正（不溢出就完全不碰窗口）。
-        bool restored = _wasMaximized;
+        // 任何普通窗口的尺寸变化都排一次停稳布局：用户拖边、最大化还原、
+        // 以及程序化改尺寸（测试/截图）都要重新按列宽计算预览高度。
+        // 计时器在拖动期间会反复重置，松手后才真正执行。
         _wasMaximized = false;
-        if (restored || !FitsCurrentWorkArea())
-        {
-            ScheduleWindowGuard();
-        }
+        ScheduleWindowGuard();
     }
 
     /// <summary>缩放期间把整棵控件树的布局都挂起，避免每个子控件各自排一次版。</summary>
@@ -376,18 +377,6 @@ public sealed class MainForm : Form
             ResumeTree(child);
             child.ResumeLayout(false);
         }
-    }
-
-    private bool FitsCurrentWorkArea()
-    {
-        if (IsDisposed || !IsHandleCreated)
-        {
-            return true;
-        }
-
-        Rectangle workArea = (Screen.FromControl(this) ?? Screen.PrimaryScreen)!.WorkingArea;
-        return Left >= workArea.Left && Top >= workArea.Top
-            && Right <= workArea.Right && Bottom <= workArea.Bottom;
     }
 
     protected override CreateParams CreateParams
@@ -484,8 +473,6 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        _statusBar = BuildStatusBar();
-
         _scroll = new Panel
         {
             Dock = DockStyle.Fill,
@@ -496,30 +483,31 @@ public sealed class MainForm : Form
         _content = new TableLayoutPanel
         {
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 3,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
             BackColor = UiTheme.Background,
             Margin = new Padding(0),
-            Padding = new Padding(20, 8, 20, 10),
+            Padding = new Padding(26, 16, 26, 14),
         };
         _content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 3; i++)
         {
             _content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
 
         _content.Controls.Add(BuildHeader(), 0, 0);
-        _content.Controls.Add(BuildMonitorRow(), 0, 1);
-        _content.Controls.Add(BuildActionPanel(), 0, 2);
-        _content.Controls.Add(BuildDiagnosticsToggleRow(), 0, 3);
-        _content.Controls.Add(BuildDiagnosticsCard(), 0, 4);
+        _content.Controls.Add(BuildPreviewRow(), 0, 1);
+        _content.Controls.Add(BuildDiagnosticsCard(), 0, 2);
 
         _scroll.Controls.Add(_content);
 
+        // 底部操作条固定在窗口下沿：预览区再矮也不会把「应用」挤出视口。
+        _footerHost = BuildFooterHost();
+
         Controls.Add(_scroll);
-        Controls.Add(_statusBar);
+        Controls.Add(_footerHost);
 
         if (_options.ExpandDiagnostics)
         {
@@ -544,26 +532,56 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 预览高度自适应：窗口富余时放大，空间不足时回到基准高度，由滚动容器出滚动条。
-    /// 诊断详情展开时内容变高，预览保持基准高度，不压缩主操作区。
+    /// 两张预览是界面主体：列宽按各自屏幕比例分配、高度相同，预览正好铺满单元格。
+    /// 窗口变窄时整体缩小，不被裁切。
     /// </summary>
     private void SyncPreviewHeightCore()
     {
         double scale = DeviceDpi / 96.0;
-        int minPreview = (int)Math.Round(170 * scale);
-        int maxPreview = (int)Math.Round(560 * scale);
+        double a1 = AspectOf(_primary);
+        double a2 = AspectOf(_secondary);
 
-        int slack = _scroll!.ClientSize.Height - _content!.Height;
-        int target = Math.Clamp(_primaryPreview.Height + slack, minPreview, maxPreview);
-
-        if (Math.Abs(target - _primaryPreview.Height) >= 4)
+        int gap = Math.Max(12, (int)Math.Round(20 * scale));
+        int available = _previewRow.Width;
+        if (available < 200)
         {
-            _primaryPreview.Height = target;
-            _secondaryPreview.Height = target;
+            available = (_scroll?.ClientSize.Width ?? ClientSize.Width)
+                - (_content?.Padding.Horizontal ?? 0);
+        }
+        available = Math.Max(320, available - gap);
+
+        int height = (int)Math.Round(available / (a1 + a2));
+        height = Math.Clamp(height, (int)Math.Round(140 * scale), (int)Math.Round(560 * scale));
+
+        float percent1 = (float)Math.Round(a1 / (a1 + a2) * 100.0, 2);
+        percent1 = Math.Clamp(percent1, 20f, 80f);
+        if (Math.Abs(_previewRow.ColumnStyles[0].Width - percent1) > 0.1f)
+        {
+            _previewRow.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, percent1);
+            _previewRow.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, gap);
+            _previewRow.ColumnStyles[2] = new ColumnStyle(SizeType.Percent, 100f - percent1);
+        }
+
+        if (_primaryPreview.Height != height)
+        {
+            _primaryPreview.Height = height;
+        }
+        if (_secondaryPreview.Height != height)
+        {
+            _secondaryPreview.Height = height;
         }
     }
 
-    /// <summary>按窗口宽度更新自动换行标签的上限，避免长路径撑出卡片。</summary>
+    private static double AspectOf(DisplayInfo? display)
+    {
+        if (display is null || display.Height <= 0)
+        {
+            return 16.0 / 9.0;
+        }
+        return Math.Clamp((double)display.Width / display.Height, 1.0, 3.0);
+    }
+
+    /// <summary>按窗口宽度更新自动换行标签的上限，避免长路径撑出内容区。</summary>
     private void UpdateWrapWidths()
     {
         if (IsDisposed)
@@ -572,12 +590,15 @@ public sealed class MainForm : Form
         }
 
         double scale = DeviceDpi / 96.0;
-        int contentWidth = Math.Max((int)Math.Round(320 * scale), ClientSize.Width - (int)Math.Round(56 * scale));
+        int contentWidth = Math.Max(
+            (int)Math.Round(320 * scale),
+            ClientSize.Width - (int)Math.Round(52 * scale));
         _startupDetail.MaximumSize = new Size(contentWidth, 0);
         _startupDetails.MaximumSize = new Size(contentWidth, 0);
         _configStatus.MaximumSize = new Size(contentWidth, 0);
         _fitHint.MaximumSize = new Size(contentWidth, 0);
-        _secondaryHint.MaximumSize = new Size(Math.Max(180, contentWidth / 2 - (int)Math.Round(24 * scale)), 0);
+        _secondaryHint.MaximumSize = new Size(
+            Math.Max(180, contentWidth / 2 - (int)Math.Round(24 * scale)), 0);
     }
 
     private Control BuildHeader()
@@ -590,7 +611,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = UiTheme.Background,
-            Margin = new Padding(0, 0, 0, 10),
+            Margin = new Padding(0, 0, 0, 14),
         };
         head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         head.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -611,14 +632,15 @@ public sealed class MainForm : Form
         line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         line.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var title = new Label
+        var mode = new Label
         {
-            Text = "双屏锁屏壁纸",
-            Font = UiTheme.Title,
+            Text = "两屏同图",
+            Font = UiTheme.BodyStrong,
             ForeColor = UiTheme.Text,
             AutoSize = true,
-            Margin = new Padding(2, 0, 12, 0),
+            Margin = new Padding(0, 2, 12, 0),
         };
+        _toolTip.SetToolTip(mode, "两块屏幕使用同一张原图。分别设置图片将在下一轮提供。");
 
         var status = new FlowLayoutPanel
         {
@@ -630,12 +652,12 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
         };
 
-        _startupDot.Size = new Size(14, 14);
-        _startupDot.Margin = new Padding(0, 6, 7, 0);
+        _startupDot.Size = new Size(8, 8);
+        _startupDot.Margin = new Padding(0, 7, 6, 0);
         _startupDot.Tone = StatusTone.Idle;
 
         _startupStatus.AutoSize = true;
-        _startupStatus.Font = UiTheme.BodyStrong;
+        _startupStatus.Font = UiTheme.Body;
         _startupStatus.ForeColor = UiTheme.Muted;
         _startupStatus.Text = "正在检查…";
         _startupStatus.Margin = new Padding(0, 3, 0, 0);
@@ -643,24 +665,74 @@ public sealed class MainForm : Form
         status.Controls.Add(_startupStatus);
         status.Controls.Add(_startupDot);
 
-        line.Controls.Add(title, 0, 0);
+        line.Controls.Add(mode, 0, 0);
         line.Controls.Add(new Panel { BackColor = UiTheme.Background, Margin = new Padding(0), Height = 1 }, 1, 0);
         line.Controls.Add(status, 2, 0);
 
         _startupDetail.AutoSize = true;
         _startupDetail.Font = UiTheme.Small;
-        _startupDetail.ForeColor = UiTheme.Muted;
+        _startupDetail.ForeColor = UiTheme.Warning;
         _startupDetail.Text = "正在只读检查双屏与组件…";
-        _startupDetail.Margin = new Padding(2, 3, 0, 0);
+        _startupDetail.Margin = new Padding(0, 4, 0, 0);
 
         head.Controls.Add(line, 0, 0);
         head.Controls.Add(_startupDetail, 0, 1);
         return head;
     }
 
-    private Control BuildMonitorRow()
+    private Control BuildPreviewRow()
     {
-        var row = new TableLayoutPanel
+        _previewRow.ColumnCount = 3;
+        _previewRow.RowCount = 1;
+        _previewRow.Dock = DockStyle.Top;
+        _previewRow.AutoSize = true;
+        _previewRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _previewRow.BackColor = UiTheme.Background;
+        _previewRow.Margin = new Padding(0);
+        _previewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        _previewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 20));
+        _previewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        _previewRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        _previewRow.Controls.Add(BuildMonitorColumn(isPrimary: true), 0, 0);
+        _previewRow.Controls.Add(new Panel { BackColor = UiTheme.Background, Margin = new Padding(0) }, 1, 0);
+        _previewRow.Controls.Add(BuildMonitorColumn(isPrimary: false), 2, 0);
+        return _previewRow;
+    }
+
+    private Control BuildMonitorColumn(bool isPrimary)
+    {
+        TableLayoutPanel column = isPrimary ? _primaryColumn : _secondaryColumn;
+        column.ColumnCount = 1;
+        column.RowCount = isPrimary ? 3 : 4;
+        column.Dock = DockStyle.Top;
+        column.AutoSize = true;
+        column.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        column.BackColor = UiTheme.Background;
+        column.Margin = new Padding(0);
+        column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < column.RowCount; i++)
+        {
+            column.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+
+        var caption = new Label
+        {
+            Text = isPrimary ? "主屏" : "副屏",
+            Font = UiTheme.Caption,
+            ForeColor = UiTheme.Text,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 6),
+        };
+
+        ScreenPreview preview = isPrimary ? _primaryPreview : _secondaryPreview;
+        preview.Height = 220;
+        preview.Dock = DockStyle.Top;
+        preview.Margin = new Padding(0);
+        preview.EmptyText = isPrimary ? "未读到主屏锁屏图" : "未读到时钟阶段图片";
+        preview.MissingText = isPrimary ? "未检测到显示器" : "未检测到副屏";
+
+        var stateRow = new TableLayoutPanel
         {
             ColumnCount = 2,
             RowCount = 1,
@@ -668,35 +740,40 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = UiTheme.Background,
-            Margin = new Padding(0, 0, 0, 10),
+            Margin = new Padding(0, 6, 0, 0),
         };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        stateRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        stateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        stateRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        _primaryCard.Margin = new Padding(0, 0, 6, 0);
-        _secondaryCard.Margin = new Padding(6, 0, 0, 0);
+        Label state = isPrimary ? _primaryState : _secondaryState;
+        state.AutoSize = true;
+        state.Font = UiTheme.Body;
+        state.ForeColor = UiTheme.Subtle;
+        state.Text = "正在读取…";
+        state.Margin = new Padding(0, 0, 8, 0);
 
-        row.Controls.Add(BuildMonitorCard(isPrimary: true), 0, 0);
-        row.Controls.Add(BuildMonitorCard(isPrimary: false), 1, 0);
-        return row;
-    }
+        LinkLabel pick = isPrimary ? _primaryPick : _secondaryPick;
+        pick.Text = "换图";
+        pick.AutoSize = true;
+        pick.Font = UiTheme.Link;
+        pick.LinkColor = UiTheme.Text;
+        pick.ActiveLinkColor = UiTheme.Text;
+        pick.VisitedLinkColor = UiTheme.Text;
+        pick.LinkBehavior = LinkBehavior.HoverUnderline;
+        pick.Anchor = AnchorStyles.Right;
+        pick.Margin = new Padding(0);
+        pick.LinkArea = new LinkArea(0, pick.Text.Length);
+        pick.Cursor = Cursors.Hand;
+        pick.Click += (_, _) => PickImage();
+        _toolTip.SetToolTip(pick, "选择一张原图，同时用于主屏和副屏");
 
-    private CardPanel BuildMonitorCard(bool isPrimary)
-    {
-        CardPanel card = isPrimary ? _primaryCard : _secondaryCard;
-        card.Dock = DockStyle.Top;
-        card.Header = isPrimary ? "主屏" : "副屏";
-        card.SetHeaderHint("正在检查…", UiTheme.Muted);
+        stateRow.Controls.Add(state, 0, 0);
+        stateRow.Controls.Add(pick, 1, 0);
 
-        ScreenPreview preview = isPrimary ? _primaryPreview : _secondaryPreview;
-        preview.Height = 210;
-        preview.Margin = new Padding(0, 0, 0, 6);
-        preview.Badge = "当前壁纸";
-        preview.EmptyText = isPrimary ? "未读到主屏锁屏图" : "未读到时钟阶段图片";
-        preview.MissingText = isPrimary ? "未检测到显示器" : "未检测到副屏";
-
-        card.AddRow(preview);
+        column.Controls.Add(caption, 0, 0);
+        column.Controls.Add(preview, 0, 1);
+        column.Controls.Add(stateRow, 0, 2);
 
         if (!isPrimary)
         {
@@ -704,46 +781,172 @@ public sealed class MainForm : Form
             _secondaryHint.Font = UiTheme.Small;
             _secondaryHint.ForeColor = UiTheme.Warning;
             _secondaryHint.Visible = false;
-            _secondaryHint.Margin = new Padding(2, 2, 0, 0);
-            card.AddRow(_secondaryHint);
+            _secondaryHint.MaximumSize = new Size(420, 0);
+            _secondaryHint.Margin = new Padding(0, 4, 0, 0);
+            column.Controls.Add(_secondaryHint, 0, 3);
         }
 
-        return card;
+        return column;
     }
 
-    private CardPanel BuildActionPanel()
+    private TableLayoutPanel BuildFooterHost()
     {
-        var card = new CardPanel
+        var host = new TableLayoutPanel
         {
-            Dock = DockStyle.Top,
-            Header = string.Empty,
-            HeaderHint = string.Empty,
-            Margin = new Padding(0, 0, 0, 4),
+            Dock = DockStyle.Bottom,
+            ColumnCount = 1,
+            RowCount = 3,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0),
+            Padding = new Padding(26, 0, 26, 0),
         };
-        card.SetHeaderVisible(false);
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 1));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
 
-        _imageName.AutoSize = true;
-        _imageName.Font = UiTheme.BodyStrong;
-        _imageName.ForeColor = UiTheme.Text;
-        _imageName.Text = "未读取当前壁纸";
-        _imageName.Margin = new Padding(0, 0, 0, 2);
+        _statusLabel.Dock = DockStyle.Fill;
+        _statusLabel.AutoSize = false;
+        _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _statusLabel.Font = UiTheme.Small;
+        _statusLabel.ForeColor = UiTheme.Muted;
+        _statusLabel.AutoEllipsis = true;
+        _statusLabel.Margin = new Padding(0, 0, 0, 4);
+        _statusLabel.Text = string.Empty;
 
-        _imageMeta.AutoSize = true;
-        _imageMeta.Font = UiTheme.Small;
-        _imageMeta.ForeColor = UiTheme.Muted;
-        _imageMeta.Text = "启动时只读读取；选择图片后才写入";
-        _imageMeta.Margin = new Padding(0, 0, 0, 6);
+        var divider = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = UiTheme.Divider,
+            Margin = new Padding(0),
+            Height = 1,
+        };
+
+        host.Controls.Add(_statusLabel, 0, 0);
+        host.Controls.Add(divider, 0, 1);
+        host.Controls.Add(BuildFooterRow(), 0, 2);
+        return host;
+    }
+
+    private Control BuildFooterRow()
+    {
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            RowCount = 1,
+            Dock = DockStyle.Fill,
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0),
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _diagnosticsToggle.Text = "诊断详情";
+        _diagnosticsToggle.Size = new Size(96, 38);
+        _diagnosticsToggle.Anchor = AnchorStyles.Left;
+        _diagnosticsToggle.Margin = new Padding(0);
+        _diagnosticsToggle.Click += (_, _) => SetDiagnosticsExpanded(!_diagnosticsCard.Visible);
+
+        var actions = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            BackColor = UiTheme.Background,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0),
+        };
+
+        _lockButton.Text = "锁屏测试";
+        _lockButton.Size = new Size(92, 38);
+        _lockButton.Margin = new Padding(0, 0, 18, 0);
+        _lockButton.Click += (_, _) => RunLockScreenTest();
+
+        // 主界面唯一实心按钮：应用。
+        _applyButton.Text = "应用";
+        _applyButton.Filled = true;
+        _applyButton.Size = new Size(96, 38);
+        _applyButton.Enabled = false;
+        _applyButton.Margin = new Padding(0);
+        _applyButton.Click += (_, _) => OnApplyButtonClicked();
+
+        actions.Controls.Add(_lockButton);
+        actions.Controls.Add(_applyButton);
+
+        row.Controls.Add(_diagnosticsToggle, 0, 0);
+        row.Controls.Add(new Panel { BackColor = UiTheme.Background, Margin = new Padding(0) }, 1, 0);
+        row.Controls.Add(actions, 2, 0);
+        return row;
+    }
+
+    private void SetDiagnosticsExpanded(bool expanded)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _diagnosticsCard.Visible = expanded;
+        _diagnosticsToggle.Expanded = expanded;
+        QueueSettledLayout();
+
+        if (expanded && _scroll is not null && IsHandleCreated)
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (!IsDisposed && _diagnosticsCard.Visible)
+                {
+                    _scroll.ScrollControlIntoView(_diagnosticsCard);
+                }
+            }));
+        }
+    }
+
+    private Control BuildDiagnosticsCard()
+    {
+        _diagnosticsCard.ColumnCount = 1;
+        _diagnosticsCard.RowCount = 0;
+        _diagnosticsCard.Dock = DockStyle.Top;
+        _diagnosticsCard.AutoSize = true;
+        _diagnosticsCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _diagnosticsCard.BackColor = UiTheme.Background;
+        _diagnosticsCard.Margin = new Padding(0);
+        _diagnosticsCard.Padding = new Padding(0, 6, 0, 2);
+        _diagnosticsCard.Visible = false;
+
+        _startupDetails.AutoSize = true;
+        _startupDetails.Font = UiTheme.Small;
+        _startupDetails.ForeColor = UiTheme.Muted;
+        _startupDetails.Text = "启动预检：正在读取…";
+        _startupDetails.Margin = new Padding(0, 0, 0, 2);
 
         _applyResults.ColumnCount = 1;
-        _applyResults.RowCount = 2;
+        _applyResults.RowCount = 3;
         _applyResults.Dock = DockStyle.Top;
         _applyResults.AutoSize = true;
         _applyResults.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _applyResults.BackColor = UiTheme.Surface;
-        _applyResults.Margin = new Padding(0, 0, 0, 8);
+        _applyResults.BackColor = UiTheme.Background;
+        _applyResults.Margin = new Padding(0, 8, 0, 0);
         _applyResults.Visible = false;
-        _applyResults.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _applyResults.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _applyResults.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < 3; i++)
+        {
+            _applyResults.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+
+        var applyTitle = new Label
+        {
+            Text = "上次应用结果",
+            AutoSize = true,
+            Font = UiTheme.Section,
+            ForeColor = UiTheme.Muted,
+            Margin = new Padding(0, 0, 0, 2),
+        };
 
         _resultSecondary.AutoSize = true;
         _resultSecondary.Font = UiTheme.Small;
@@ -757,131 +960,15 @@ public sealed class MainForm : Form
         _resultPrimary.Text = "主屏：—";
         _resultPrimary.Margin = new Padding(0);
 
-        _applyResults.Controls.Add(_resultSecondary, 0, 0);
-        _applyResults.Controls.Add(_resultPrimary, 0, 1);
-
-        var actions = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.LeftToRight,
-            AutoSize = false,
-            Height = 36,
-            Dock = DockStyle.Top,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-            WrapContents = false,
-        };
-
-        _pickButton.Text = "选择图片…";
-        _pickButton.Width = 100;
-        _pickButton.Height = 34;
-        _pickButton.Filled = false;
-        _pickButton.Margin = new Padding(0, 0, 8, 0);
-        _pickButton.Click += (_, _) => PickImage();
-
-        _applyButton.Text = "应用到双屏";
-        _applyButton.Width = 118;
-        _applyButton.Height = 34;
-        _applyButton.Filled = true;
-        _applyButton.Enabled = false;
-        _applyButton.Margin = new Padding(0, 0, 8, 0);
-        _applyButton.Click += (_, _) => OnApplyButtonClicked();
-
-        _lockButton.Text = "锁屏测试";
-        _lockButton.Width = 94;
-        _lockButton.Height = 34;
-        _lockButton.Filled = false;
-        _lockButton.Margin = new Padding(0);
-        _lockButton.Click += (_, _) => RunLockScreenTest();
-
-        actions.Controls.Add(_pickButton);
-        actions.Controls.Add(_applyButton);
-        actions.Controls.Add(_lockButton);
-
-        card.AddRow(_imageName);
-        card.AddRow(_imageMeta);
-        card.AddRow(_applyResults);
-        card.AddRow(actions);
-        return card;
-    }
-
-    private Control BuildDiagnosticsToggleRow()
-    {
-        var row = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.LeftToRight,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
-            BackColor = UiTheme.Background,
-            Margin = new Padding(0, 2, 0, 6),
-            WrapContents = false,
-        };
-
-        _diagnosticsToggle.Text = "诊断详情 ▸";
-        _diagnosticsToggle.AutoSize = true;
-        _diagnosticsToggle.Font = UiTheme.BodyStrong;
-        _diagnosticsToggle.LinkColor = UiTheme.Accent;
-        _diagnosticsToggle.ActiveLinkColor = UiTheme.AccentHover;
-        _diagnosticsToggle.VisitedLinkColor = UiTheme.Accent;
-        _diagnosticsToggle.LinkBehavior = LinkBehavior.HoverUnderline;
-        _diagnosticsToggle.Margin = new Padding(2, 0, 8, 0);
-        _diagnosticsToggle.LinkClicked += (_, _) => SetDiagnosticsExpanded(!_diagnosticsCard.Visible);
-
-        var hint = new Label
-        {
-            Text = "组件、配置路径、显示器参数与裁切信息",
-            AutoSize = true,
-            Font = UiTheme.Small,
-            ForeColor = UiTheme.Muted,
-            Margin = new Padding(0, 4, 0, 0),
-        };
-
-        row.Controls.Add(_diagnosticsToggle);
-        row.Controls.Add(hint);
-        return row;
-    }
-
-    private void SetDiagnosticsExpanded(bool expanded)
-    {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        _diagnosticsCard.Visible = expanded;
-        _diagnosticsToggle.Text = expanded ? "诊断详情 ▾ 收起" : "诊断详情 ▸";
-        QueueSettledLayout();
-
-        if (expanded && _scroll is not null && IsHandleCreated)
-        {
-            BeginInvoke(new Action(() =>
-            {
-                if (!IsDisposed && _diagnosticsCard.Visible)
-                {
-                    _scroll.ScrollControlIntoView(_diagnosticsToggle);
-                }
-            }));
-        }
-    }
-
-    private CardPanel BuildDiagnosticsCard()
-    {
-        _diagnosticsCard.Dock = DockStyle.Top;
-        _diagnosticsCard.Header = "诊断详情";
-        _diagnosticsCard.HeaderHint = "只读检查；不会写入配置、启动组件或锁屏";
-        _diagnosticsCard.Visible = false;
-
-        _startupDetails.AutoSize = true;
-        _startupDetails.Font = UiTheme.Small;
-        _startupDetails.ForeColor = UiTheme.Muted;
-        _startupDetails.Text = "启动预检：正在读取…";
-        _startupDetails.Margin = new Padding(0, 0, 0, 8);
+        _applyResults.Controls.Add(applyTitle, 0, 0);
+        _applyResults.Controls.Add(_resultSecondary, 0, 1);
+        _applyResults.Controls.Add(_resultPrimary, 0, 2);
 
         _displaySummary.AutoSize = true;
         _displaySummary.Font = UiTheme.Small;
         _displaySummary.ForeColor = UiTheme.Muted;
         _displaySummary.Text = "检测显示器…";
-        _displaySummary.Margin = new Padding(0, 0, 0, 4);
+        _displaySummary.Margin = new Padding(0, 0, 0, 3);
 
         _primaryInfo.AutoSize = true;
         _primaryInfo.Font = UiTheme.Small;
@@ -893,41 +980,87 @@ public sealed class MainForm : Form
         _secondaryInfo.Font = UiTheme.Small;
         _secondaryInfo.ForeColor = UiTheme.Muted;
         _secondaryInfo.Text = "检测中…";
-        _secondaryInfo.Margin = new Padding(0, 0, 0, 6);
+        _secondaryInfo.Margin = new Padding(0, 0, 0, 2);
 
         _configStatus.AutoSize = true;
         _configStatus.Font = UiTheme.Small;
         _configStatus.ForeColor = UiTheme.Muted;
         _configStatus.Text = "当前配置：启动时只读读取…";
-        _configStatus.Margin = new Padding(0, 0, 0, 6);
+        _configStatus.Margin = new Padding(0, 4, 0, 2);
+
+        _imageName.AutoSize = true;
+        _imageName.Font = UiTheme.BodyStrong;
+        _imageName.ForeColor = UiTheme.Text;
+        _imageName.Text = "当前壁纸（只读）";
+        _imageName.Margin = new Padding(0, 4, 0, 2);
+
+        _imageMeta.AutoSize = true;
+        _imageMeta.Font = UiTheme.Small;
+        _imageMeta.ForeColor = UiTheme.Muted;
+        _imageMeta.Text = "启动时只读读取；选择新图片后才写入";
+        _imageMeta.Margin = new Padding(0, 0, 0, 2);
 
         _outputPath.AutoSize = true;
         _outputPath.Font = UiTheme.Small;
         _outputPath.ForeColor = UiTheme.Muted;
         _outputPath.Text = "副屏裁切输出：—";
-        _outputPath.Margin = new Padding(0, 0, 0, 4);
+        _outputPath.Margin = new Padding(0, 4, 0, 2);
 
         _fitHint.AutoSize = true;
         _fitHint.Font = UiTheme.Small;
         _fitHint.ForeColor = UiTheme.Idle;
-        _fitHint.Text = "裁切算法与 Export-FittedWallpaper.ps1 一致：等比放大到刚好覆盖副屏，再居中裁掉溢出部分。";
-        _fitHint.Margin = new Padding(0, 0, 0, 8);
+        _fitHint.Text = "裁切算法：等比放大到刚好覆盖副屏，再居中裁掉溢出部分。";
+        _fitHint.Margin = new Padding(0, 0, 0, 2);
 
-        _diagnosticsCard.AddRow(_startupDetails);
-        _diagnosticsCard.AddRow(_displaySummary);
-        _diagnosticsCard.AddRow(_primaryInfo);
-        _diagnosticsCard.AddRow(_secondaryInfo);
-        _diagnosticsCard.AddRow(_configStatus);
-        _diagnosticsCard.AddRow(_outputPath);
-        _diagnosticsCard.AddRow(_fitHint);
-        _diagnosticsCard.AddRow(BuildComponentRow(_microDot, MicrozelloConfig.ComponentName, _microBadge, _microDetail,
+        _modeLabel.AutoSize = true;
+        _modeLabel.Font = UiTheme.Small;
+        _modeLabel.ForeColor = UiTheme.Muted;
+        _modeLabel.Margin = new Padding(0, 4, 0, 0);
+
+        AddDiagnosticsRow(_startupDetails);
+        AddDiagnosticsRow(_applyResults);
+        AddDiagnosticsSection("组件");
+        AddDiagnosticsRow(BuildComponentRow(_microDot, MicrozelloConfig.ComponentName, _microBadge, _microDetail,
             "刚锁屏的时钟画面：该程序用原图自己居中裁切并铺满副屏。"));
-        _diagnosticsCard.AddRow(BuildComponentRow(_voidDot, VoidVolkerConfig.ComponentName, _voidBadge, _voidDetail,
+        AddDiagnosticsRow(BuildComponentRow(_voidDot, VoidVolkerConfig.ComponentName, _voidBadge, _voidDetail,
             "呼出密码框后的画面：该程序用裁切成副屏比例的副本，避免等比缩放黑边。"));
-        _diagnosticsCard.AddRow(BuildPrimaryApiBlock());
-        _diagnosticsCard.AddRow(BuildPasswordStageBlock());
-        _diagnosticsCard.AddRow(BuildDiagnosticsActions());
+        AddDiagnosticsSection("主屏");
+        AddDiagnosticsRow(BuildPrimaryApiBlock());
+        AddDiagnosticsSection("显示器与裁切");
+        AddDiagnosticsRow(_displaySummary);
+        AddDiagnosticsRow(_primaryInfo);
+        AddDiagnosticsRow(_secondaryInfo);
+        AddDiagnosticsRow(_configStatus);
+        AddDiagnosticsRow(_imageName);
+        AddDiagnosticsRow(_imageMeta);
+        AddDiagnosticsRow(_outputPath);
+        AddDiagnosticsRow(_fitHint);
+        AddDiagnosticsRow(_modeLabel);
+        AddDiagnosticsSection("密码框阶段");
+        AddDiagnosticsRow(BuildPasswordStageBlock());
+        AddDiagnosticsRow(BuildDiagnosticsActions());
         return _diagnosticsCard;
+    }
+
+    private void AddDiagnosticsRow(Control control)
+    {
+        int row = _diagnosticsCard.RowStyles.Count;
+        _diagnosticsCard.RowCount = row + 1;
+        _diagnosticsCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        control.Dock = DockStyle.Top;
+        _diagnosticsCard.Controls.Add(control, 0, row);
+    }
+
+    private void AddDiagnosticsSection(string title)
+    {
+        AddDiagnosticsRow(new Label
+        {
+            Text = title,
+            AutoSize = true,
+            Font = UiTheme.Section,
+            ForeColor = UiTheme.Muted,
+            Margin = new Padding(0, 12, 0, 2),
+        });
     }
 
     private Control BuildPrimaryApiBlock()
@@ -939,7 +1072,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = UiTheme.Surface,
+            BackColor = UiTheme.Background,
             Margin = new Padding(0, 2, 0, 0),
         };
         block.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -959,8 +1092,8 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(20, 6, 0, 0),
+            BackColor = UiTheme.Background,
+            Margin = new Padding(20, 4, 0, 0),
             WrapContents = false,
         };
 
@@ -1001,29 +1134,18 @@ public sealed class MainForm : Form
         var block = new TableLayoutPanel
         {
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 1,
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 4, 0, 0),
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0, 2, 0, 0),
         };
         block.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         block.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        block.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var caption = new Label
-        {
-            Text = "密码框阶段（诊断预览）",
-            AutoSize = true,
-            Font = UiTheme.BodyStrong,
-            ForeColor = UiTheme.Text,
-            Margin = new Padding(0, 0, 0, 4),
-        };
-
-        _secondaryPasswordPreview.Size = new Size(320, 200);
+        _secondaryPasswordPreview.Size = new Size(264, 165);
         _secondaryPasswordPreview.Margin = new Padding(0, 0, 12, 0);
-        _secondaryPasswordPreview.Badge = "密码框阶段";
         _secondaryPasswordPreview.EmptyText = "未读到密码框阶段图片";
         _secondaryPasswordPreview.MissingText = "未检测到副屏";
 
@@ -1033,14 +1155,14 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
-            BackColor = UiTheme.Surface,
+            BackColor = UiTheme.Background,
             Margin = new Padding(0),
             WrapContents = false,
         };
 
         var hint = new Label
         {
-            Text = "仅诊断显示。主界面在时钟/密码框一致时只显示一张；不一致时会在副屏卡片给出提示。",
+            Text = "仅在诊断里显示。主界面在时钟与密码框一致时只显示一张；不一致时会给出提示。",
             AutoSize = true,
             Font = UiTheme.Small,
             ForeColor = UiTheme.Muted,
@@ -1050,8 +1172,7 @@ public sealed class MainForm : Form
 
         flow.Controls.Add(_secondaryPasswordPreview);
         flow.Controls.Add(hint);
-        block.Controls.Add(caption, 0, 0);
-        block.Controls.Add(flow, 0, 1);
+        block.Controls.Add(flow, 0, 0);
         return block;
     }
 
@@ -1063,8 +1184,8 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 6, 0, 0),
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0, 8, 0, 0),
             WrapContents = false,
         };
 
@@ -1114,10 +1235,10 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0, 0, 0, 8),
+            BackColor = UiTheme.Background,
+            Margin = new Padding(0, 2, 0, 2),
         };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 22));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 20));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1156,43 +1277,6 @@ public sealed class MainForm : Form
         row.Controls.Add(detail, 1, 1);
         row.SetColumnSpan(detail, 2);
         return row;
-    }
-
-    private Control BuildStatusBar()
-    {
-        var bar = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 30,
-            BackColor = UiTheme.Background,
-            Padding = new Padding(20, 0, 20, 0),
-        };
-        bar.Paint += (_, e) =>
-        {
-            using var pen = new Pen(UiTheme.Border);
-            e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0);
-        };
-
-        _statusLabel.AutoSize = false;
-        _statusLabel.Dock = DockStyle.Fill;
-        _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _statusLabel.Font = UiTheme.Small;
-        _statusLabel.ForeColor = UiTheme.Muted;
-        _statusLabel.AutoEllipsis = true;
-        _statusLabel.Padding = new Padding(2, 0, 8, 0);
-        _statusLabel.Text = "就绪";
-
-        _modeLabel.AutoSize = false;
-        _modeLabel.Dock = DockStyle.Right;
-        _modeLabel.Width = 240;
-        _modeLabel.TextAlign = ContentAlignment.MiddleRight;
-        _modeLabel.Font = UiTheme.Small;
-        _modeLabel.ForeColor = UiTheme.Idle;
-        _modeLabel.AutoEllipsis = true;
-
-        bar.Controls.Add(_statusLabel);
-        bar.Controls.Add(_modeLabel);
-        return bar;
     }
 
     // ---------------------------------------------------------------- 数据刷新
@@ -1271,16 +1355,16 @@ public sealed class MainForm : Form
         StartupCheckResult result = StartupCheck.Run(
             _context, _displays, _primary, _secondary, _secondaryCandidates, _displayLoadError);
 
-        _startupDot.Tone = result.State == StartupCheckState.Ready ? StatusTone.Ok : StatusTone.Warning;
+        bool ready = result.State == StartupCheckState.Ready;
+        _startupDot.Tone = ready ? StatusTone.Ok : StatusTone.Warning;
         _startupStatus.Text = result.Summary;
-        _startupStatus.ForeColor = result.State == StartupCheckState.Ready
-            ? UiTheme.Success
-            : UiTheme.Warning;
+        // 就绪时文字用灰色，只让绿点承担“正常”的信号；异常时才用警示色。
+        _startupStatus.ForeColor = ready ? UiTheme.Muted : UiTheme.Warning;
 
+        // 第二行只在异常时出现：具体原因在右上角，这里给下一步；就绪时不留空行。
         _startupDetail.Text = result.Detail;
-        _startupDetail.ForeColor = result.State == StartupCheckState.Ready
-            ? UiTheme.Muted
-            : UiTheme.Warning;
+        _startupDetail.ForeColor = UiTheme.Warning;
+        _startupDetail.Visible = !ready;
 
         var lines = new List<string>
         {
@@ -1289,6 +1373,7 @@ public sealed class MainForm : Form
                 : "启动预检：" + result.Summary,
         };
         lines.AddRange(result.Details);
+        lines.Add("检查方式：只读；未写入配置、未生成裁切图、未弹 UAC、未启动组件、未锁屏。");
         if (result.Issues.Count > 0)
         {
             lines.Add("处理建议：" + string.Join(
@@ -1297,7 +1382,7 @@ public sealed class MainForm : Form
         }
 
         _startupDetails.Text = string.Join(Environment.NewLine, lines);
-        _startupReady = result.State == StartupCheckState.Ready;
+        _startupReady = ready;
         UpdateActionState();
         UpdateWrapWidths();
     }
@@ -1355,7 +1440,7 @@ public sealed class MainForm : Form
                 return;
             }
             _configStatus.Text = "当前配置读取失败：" + ex.Message;
-            SetStatus("读取当前配置失败；仍可选择新图片。", StatusTone.Warning);
+            SetStatus("读取当前配置失败；仍可点「换图」选择原图。", StatusTone.Warning);
             return;
         }
 
@@ -1433,19 +1518,20 @@ public sealed class MainForm : Form
         oldClock?.Dispose();
         oldPassword?.Dispose();
 
-        bool problem = snapshot.Primary.Error is not null
-            || snapshot.Clock.Error is not null
+        // 临时配置本来就不读主屏，Primary.Error 是预期说明而不是读取失败。
+        bool problem = snapshot.Clock.Error is not null
             || snapshot.Password.Error is not null
-            || primaryError is not null
             || clockError is not null
-            || passwordError is not null;
-        SetStatus(
-            snapshot.IsTemporary
-                ? "已读取临时配置（主屏不读取）；选择新图片后可应用。"
+            || passwordError is not null
+            || (!snapshot.IsTemporary && (snapshot.Primary.Error is not null || primaryError is not null));
+        string status = problem
+            ? "配置已读取，但部分壁纸无法确认（详情见诊断）；可点「换图」重新选择。"
+            : snapshot.IsTemporary
+                ? "已读取临时配置（主屏不读取）；点「换图」选择一张原图后可应用。"
                 : any
-                    ? "已读取当前配置（只读）；选择新图片后可应用。"
-                    : "没有读到当前配置；请选择新图片或检查组件配置。",
-            problem && !snapshot.IsTemporary ? StatusTone.Warning : StatusTone.Idle);
+                    ? "已读取当前配置（只读）；点「换图」选择一张原图后可应用。"
+                    : "没有读到当前配置；点「换图」选择原图，或检查组件配置。";
+        SetStatus(status, problem ? StatusTone.Warning : StatusTone.Idle);
     }
 
     private static Image? LoadCurrentImage(CurrentStageConfig stage, out string? error)
@@ -1572,30 +1658,30 @@ public sealed class MainForm : Form
     {
         if (_hasPendingSelection && _sourceImage is not null)
         {
-            _primaryCard.SetHeaderHint("待应用 · 尚未写入", UiTheme.Accent);
-            _primaryPreview.Badge = "待应用 · 原图";
+            _primaryState.Text = "待应用";
+            _primaryState.ForeColor = UiTheme.Text;
             _primaryPreview.SetContent(_sourceImage, null);
 
             if (_secondary is null)
             {
-                _secondaryCard.SetHeaderHint("未检测到副屏", UiTheme.Warning);
-                _secondaryPreview.Badge = "未检测到副屏";
+                _secondaryState.Text = "未检测到副屏";
+                _secondaryState.ForeColor = UiTheme.Warning;
                 _secondaryPreview.SetContent(null, null);
-                _secondaryPasswordPreview.Badge = "未检测到副屏";
                 _secondaryPasswordPreview.SetContent(null, null);
-                _secondaryHint.Text = "未检测到副屏，无法生成裁切副本；请在「设置 → 系统 → 显示」选择「扩展这些显示器」。";
+                _secondaryHint.Text = "无法生成副屏裁切副本。";
                 _secondaryHint.Visible = true;
             }
             else
             {
-                _secondaryCard.SetHeaderHint("待应用 · 裁切副本", UiTheme.Accent);
-                _secondaryPreview.Badge = "待应用 · 裁切副本";
+                _secondaryState.Text = "待应用";
+                _secondaryState.ForeColor = UiTheme.Text;
                 _secondaryPreview.SetContent(_sourceImage, _fittedImage);
-                _secondaryPasswordPreview.Badge = "待应用 · 密码框裁切副本";
                 _secondaryPasswordPreview.SetContent(null, _fittedImage);
                 _secondaryHint.Text = string.Empty;
                 _secondaryHint.Visible = false;
             }
+
+            _secondaryPick.Visible = _secondary is not null;
 
             _imageName.Text = "待应用：" + (_imagePath is null ? "未命名图片" : Path.GetFileName(_imagePath));
             if (_imagePath is not null)
@@ -1604,6 +1690,9 @@ public sealed class MainForm : Form
                 _imageMeta.Text =
                     $"{_sourceImage.Width} × {_sourceImage.Height} · {AspectText.Format(_sourceImage.Width, _sourceImage.Height)} · {FormatSize(bytes)} · 尚未写入";
             }
+
+            _toolTip.SetToolTip(_primaryState, _imagePath is null ? string.Empty : _paths.Format(_imagePath));
+            _toolTip.SetToolTip(_primaryPreview, _imagePath is null ? string.Empty : _paths.Format(_imagePath));
             return;
         }
 
@@ -1612,56 +1701,54 @@ public sealed class MainForm : Form
         bool passwordReadable = _currentPasswordImage is not null;
         bool any = primaryReadable || clockReadable || passwordReadable;
         bool stagesDiffer = _currentSnapshot?.SourceMismatch == true;
-
         bool temporary = _currentSnapshot?.IsTemporary == true;
-        _primaryCard.SetHeaderHint(
-            temporary ? "临时模式 · 不读取主屏"
-                : primaryReadable ? "当前壁纸 · Windows 原生锁屏" : "无法确认主屏壁纸",
-            primaryReadable || temporary ? UiTheme.Muted : UiTheme.Warning);
 
-        string secondaryState;
-        if (_secondary is null)
+        if (temporary)
         {
-            secondaryState = "未检测到副屏";
+            _primaryState.Text = "临时模式 · 未读取";
+            _primaryState.ForeColor = UiTheme.Subtle;
         }
-        else if (_currentSnapshot is null || (!clockReadable && !passwordReadable))
+        else if (primaryReadable)
         {
-            secondaryState = "无法确认副屏壁纸";
-        }
-        else if (!clockReadable || !passwordReadable)
-        {
-            secondaryState = "部分阶段无法确认";
-        }
-        else if (stagesDiffer)
-        {
-            secondaryState = "当前壁纸 · 两阶段不一致";
+            _primaryState.Text = "当前壁纸";
+            _primaryState.ForeColor = UiTheme.Subtle;
         }
         else
         {
-            secondaryState = "当前壁纸 · 时钟画面";
+            _primaryState.Text = "无法确认";
+            _primaryState.ForeColor = UiTheme.Warning;
         }
-
-        bool secondaryMuted = _secondary is not null
-            && clockReadable
-            && passwordReadable
-            && !stagesDiffer;
-        _secondaryCard.SetHeaderHint(secondaryState, secondaryMuted ? UiTheme.Muted : UiTheme.Warning);
-
-        _primaryPreview.Badge = temporary ? "临时跳过" : primaryReadable ? "当前壁纸" : "无法确认";
         _primaryPreview.SetContent(_currentPrimaryImage, null);
 
-        _secondaryPreview.Badge = clockReadable
-            ? (stagesDiffer ? "当前 · 时钟阶段" : "当前壁纸")
-            : "无法确认";
-        _secondaryPreview.SetContent(_currentClockImage, null);
+        if (_secondary is null)
+        {
+            _secondaryState.Text = "未检测到副屏";
+            _secondaryState.ForeColor = UiTheme.Warning;
+        }
+        else if (_currentSnapshot is null || (!clockReadable && !passwordReadable))
+        {
+            _secondaryState.Text = "无法确认";
+            _secondaryState.ForeColor = UiTheme.Warning;
+        }
+        else if (!clockReadable || !passwordReadable)
+        {
+            _secondaryState.Text = "部分阶段无法确认";
+            _secondaryState.ForeColor = UiTheme.Warning;
+        }
+        else
+        {
+            _secondaryState.Text = "当前壁纸";
+            _secondaryState.ForeColor = UiTheme.Subtle;
+        }
 
-        _secondaryPasswordPreview.Badge = "密码框阶段";
+        _secondaryPreview.SetContent(_currentClockImage, null);
         _secondaryPasswordPreview.SetContent(null, _currentPasswordImage);
+        _secondaryPick.Visible = _secondary is not null;
 
         var hints = new List<string>();
         if (_secondary is null)
         {
-            hints.Add("未检测到副屏，无法显示副屏预览；请在「设置 → 系统 → 显示」选择「扩展这些显示器」。");
+            hints.Add("未检测到副屏；请切换到「扩展这些显示器」。");
         }
         else if (_currentSnapshot is null)
         {
@@ -1673,7 +1760,7 @@ public sealed class MainForm : Form
         }
         else if (!clockReadable)
         {
-            hints.Add("时钟阶段当前无法读取；主界面暂不显示副屏预览，密码框见诊断。");
+            hints.Add("时钟阶段当前无法读取；密码框阶段见诊断。");
         }
         else if (!passwordReadable)
         {
@@ -1681,7 +1768,7 @@ public sealed class MainForm : Form
         }
         else if (stagesDiffer)
         {
-            hints.Add("两阶段当前不是同一张原图：主界面只显示时钟阶段，密码框见诊断。");
+            hints.Add("两阶段不是同一张原图：主界面显示时钟阶段，密码框见诊断。");
         }
 
         if (passwordReadable && _secondary is not null
@@ -1691,13 +1778,16 @@ public sealed class MainForm : Form
                 + $"与副屏 {_secondary.Width}×{_secondary.Height} 不一致。");
         }
 
-        _secondaryHint.Text = string.Join(Environment.NewLine, hints);
+        _secondaryHint.Text = string.Join("；", hints);
         _secondaryHint.Visible = hints.Count > 0;
 
         _imageName.Text = any ? "当前壁纸（只读）" : "未读取到当前壁纸";
         _imageMeta.Text = any
             ? "系统当前配置；选择新图片后才进入「待应用」并允许写入"
             : "没有读到可显示的当前壁纸；仍可选择新图片";
+
+        _toolTip.SetToolTip(_primaryState, _currentSnapshot is null ? string.Empty : BuildConfigTooltip());
+        _toolTip.SetToolTip(_secondaryState, _currentSnapshot is null ? string.Empty : BuildConfigTooltip());
     }
 
     private void UpdateOutputPath()
@@ -1748,14 +1838,15 @@ public sealed class MainForm : Form
             && _secondary is not null
             && _secondaryCandidates.Count <= 1;
 
-        // 应用/重试期间锁住选图与拖图：等主屏接口返回时旧操作仍在收尾，
+        // 应用/重试期间锁住换图与拖图：等主屏接口返回时旧操作仍在收尾，
         // 这时换图会被完成逻辑误当成“本次待应用”清掉。
-        _pickButton.Enabled = !_applying;
+        _primaryPick.Enabled = !_applying;
+        _secondaryPick.Enabled = !_applying;
         AllowDrop = !_applying;
 
         _applyButton.Text = retryMode
             ? "重试主屏"
-            : _secondaryAppliedForPending ? "副屏已应用" : "应用到双屏";
+            : _secondaryAppliedForPending ? "副屏已应用" : "应用";
         _applyButton.Enabled = !_applying && (retryMode || canApply);
     }
 
@@ -1833,7 +1924,7 @@ public sealed class MainForm : Form
         _secondaryAppliedForPending = false;
         _primaryNeedsRetry = false;
         _primarySetAttempts = 0;
-        _applyButton.Text = "应用到双屏";
+        _applyButton.Text = "应用";
         _applyResults.Visible = false;
 
         _imageName.Text = "待应用：" + Path.GetFileName(_imagePath);
@@ -1850,12 +1941,11 @@ public sealed class MainForm : Form
         UpdateActionState();
         SetStatus(
             _startupReady
-                ? $"已载入 {Path.GetFileName(_imagePath)}（待应用，尚未写入），确认预览后点「应用到双屏」。"
+                ? $"已载入 {Path.GetFileName(_imagePath)}（待应用，尚未写入），确认预览后点「应用」。"
                 : $"已载入 {Path.GetFileName(_imagePath)}（待应用，尚未写入）；当前环境未就绪，请按顶部提示处理后点「重新检查环境」。",
             _startupReady ? StatusTone.Idle : StatusTone.Warning);
 
-        // 选图后文件名、尺寸、输出路径都会变，底部卡片随之变高；
-        // 这里补一次停稳布局，让预览让出空间，避免把底部卡片挤出视口。
+        // 选图后状态行与诊断内容会变高，补一次停稳布局。
         ApplySettledLayout();
     }
 

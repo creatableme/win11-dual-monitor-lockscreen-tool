@@ -1,4 +1,4 @@
-using DualLockScreen.Core;
+﻿using DualLockScreen.Core;
 
 namespace DualLockScreen.Ui;
 
@@ -79,7 +79,7 @@ internal sealed class ConfirmDialog : Form
             AutoSize = true,
             MaximumSize = new Size(588, 0),
             Font = UiTheme.Small,
-            ForeColor = Color.FromArgb(30, 64, 175),
+            ForeColor = UiTheme.Subtle,
             Text =
                 "· 写入前会读取并保存两份配置原文；任一步失败自动回滚，原配置保持可用。" + Environment.NewLine +
                 "· 取消本对话框不会写入任何文件。" + Environment.NewLine +

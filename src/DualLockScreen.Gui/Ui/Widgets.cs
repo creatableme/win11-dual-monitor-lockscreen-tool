@@ -1,143 +1,12 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Drawing.Drawing2D;
 
 namespace DualLockScreen.Ui;
 
 /// <summary>
-/// 白色圆角卡片。标题与说明用真实 Label 排布（随 DPI 自动缩放、不会互相压住），
-/// 内容通过 <see cref="AddRow"/> 逐行加入，卡片高度由内容决定。
+/// 极简按钮：实心深灰主按钮、细描边次按钮、无边框文字按钮。
+/// 主界面只保留一个实心按钮（应用），其余操作都用文字样式。
 /// </summary>
-internal class CardPanel : TableLayoutPanel
-{
-    private readonly Label _titleLabel = new();
-    private readonly Label _hintLabel = new();
-    private readonly TableLayoutPanel _headerPanel;
-
-    public CardPanel()
-    {
-        ColumnCount = 1;
-        RowCount = 2;
-        ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = UiTheme.Background;
-        Padding = new Padding(18, 14, 18, 16);
-        Margin = new Padding(0);
-
-        _titleLabel.AutoSize = true;
-        _titleLabel.Font = UiTheme.CardHeader;
-        _titleLabel.ForeColor = UiTheme.Text;
-        _titleLabel.Margin = new Padding(0, 0, 0, 2);
-
-        _hintLabel.AutoSize = true;
-        _hintLabel.Font = UiTheme.Small;
-        _hintLabel.ForeColor = UiTheme.Muted;
-        _hintLabel.Margin = new Padding(0, 0, 0, 10);
-
-        var header = new TableLayoutPanel
-        {
-            ColumnCount = 1,
-            RowCount = 2,
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-        };
-        _headerPanel = header;
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        header.Controls.Add(_titleLabel, 0, 0);
-        header.Controls.Add(_hintLabel, 0, 1);
-
-        Body = new TableLayoutPanel
-        {
-            ColumnCount = 1,
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = UiTheme.Surface,
-            Margin = new Padding(0),
-        };
-        Body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        Controls.Add(header, 0, 0);
-        Controls.Add(Body, 0, 1);
-    }
-
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public TableLayoutPanel Body { get; }
-
-    [DefaultValue("")]
-    public string Header
-    {
-        get => _titleLabel.Text;
-        set => _titleLabel.Text = value;
-    }
-
-    [DefaultValue("")]
-    public string HeaderHint
-    {
-        get => _hintLabel.Text;
-        set
-        {
-            _hintLabel.Text = value;
-            _hintLabel.Visible = !string.IsNullOrWhiteSpace(value);
-        }
-    }
-
-    /// <summary>同时设置提示文字与颜色，用于「当前壁纸 / 待应用 / 无法确认」状态。</summary>
-    public void SetHeaderHint(string text, Color color)
-    {
-        HeaderHint = text;
-        _hintLabel.ForeColor = color;
-    }
-
-    /// <summary>隐藏标题区（用于只需要内容、不需要卡头的操作卡）。</summary>
-    public void SetHeaderVisible(bool visible)
-    {
-        _headerPanel.Visible = visible;
-    }
-
-    /// <summary>往卡片内容区追加一行，行高由控件自身决定。</summary>
-    public void AddRow(Control control)
-    {
-        control.Dock = DockStyle.Top;
-        int row = Body.RowStyles.Count;
-        Body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        Body.Controls.Add(control, 0, row);
-    }
-
-    protected override void OnPaintBackground(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-
-        using var background = new SolidBrush(UiTheme.Background);
-        g.FillRectangle(background, ClientRectangle);
-
-        var card = new Rectangle(0, 0, Width - 1, Height - 1);
-        using GraphicsPath path = UiTheme.RoundedRect(card, 12);
-        using var fill = new SolidBrush(UiTheme.Surface);
-        g.FillPath(fill, path);
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var card = new Rectangle(0, 0, Width - 1, Height - 1);
-        using GraphicsPath path = UiTheme.RoundedRect(card, 12);
-        using var pen = new Pen(UiTheme.Border);
-        e.Graphics.DrawPath(pen, path);
-    }
-}
-
-/// <summary>圆角按钮：主按钮为实心强调色，次按钮为描边样式。</summary>
 internal class RoundedButton : Button
 {
     private bool _hover;
@@ -185,17 +54,25 @@ internal class RoundedButton : Button
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
         var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-        using GraphicsPath path = UiTheme.RoundedRect(bounds, CornerRadius);
+        int radius = Math.Max(2, (int)Math.Round(CornerRadius * DeviceDpi / 96.0));
+        using GraphicsPath path = UiTheme.RoundedRect(bounds, radius);
 
-        Color fill = _filled
-            ? (_hover ? UiTheme.AccentHover : UiTheme.Accent)
-            : (_hover ? Color.FromArgb(248, 250, 252) : UiTheme.Surface);
-        Color textColor = _filled ? Color.White : UiTheme.Text;
+        Color fill;
+        Color textColor;
+        Color? border = null;
 
-        if (!Enabled)
+        if (_filled)
         {
-            fill = _filled ? Color.FromArgb(191, 203, 219) : UiTheme.Surface;
-            textColor = _filled ? Color.White : UiTheme.Idle;
+            fill = Enabled
+                ? (_hover ? UiTheme.AccentHover : UiTheme.Accent)
+                : Color.FromArgb(229, 231, 235);
+            textColor = Enabled ? Color.White : UiTheme.Idle;
+        }
+        else
+        {
+            fill = Enabled && _hover ? UiTheme.AccentSoft : UiTheme.Surface;
+            textColor = Enabled ? UiTheme.Text : UiTheme.Idle;
+            border = Enabled ? UiTheme.Border : Color.FromArgb(235, 238, 243);
         }
 
         using (var brush = new SolidBrush(fill))
@@ -203,9 +80,9 @@ internal class RoundedButton : Button
             g.FillPath(brush, path);
         }
 
-        if (!_filled)
+        if (border is Color borderColor)
         {
-            using var pen = new Pen(Enabled ? UiTheme.Border : Color.FromArgb(235, 238, 243));
+            using var pen = new Pen(borderColor);
             g.DrawPath(pen, path);
         }
 
@@ -214,7 +91,143 @@ internal class RoundedButton : Button
     }
 }
 
-/// <summary>状态圆点。</summary>
+/// <summary>纯文字次要操作：没有按钮边框和底色，悬停时才出现浅灰圆角。</summary>
+internal class TextAction : Control
+{
+    private bool _hover;
+
+    public TextAction()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Font = UiTheme.Link;
+        ForeColor = UiTheme.Subtle;
+        Cursor = Cursors.Hand;
+        Size = new Size(92, 38);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hover = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hover = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        if (_hover && Enabled)
+        {
+            double scale = DeviceDpi / 96.0;
+            var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+            using GraphicsPath path = UiTheme.RoundedRect(bounds, Math.Max(3, (int)Math.Round(8 * scale)));
+            using var brush = new SolidBrush(Color.FromArgb(243, 244, 246));
+            e.Graphics.FillPath(brush, path);
+        }
+
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
+            Enabled ? ForeColor : UiTheme.Idle,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+    }
+}
+
+/// <summary>折叠入口：文字 + 自绘细箭头，整块区域都可点击，跨 DPI 不会像 LinkLabel 那样错位。</summary>
+internal class DisclosureAction : Control
+{
+    private bool _hover;
+    private bool _expanded;
+
+    public DisclosureAction()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Font = UiTheme.Link;
+        ForeColor = UiTheme.Text;
+        Cursor = Cursors.Hand;
+        Size = new Size(96, 38);
+    }
+
+    /// <summary>true 时箭头朝上，表示可以收起。</summary>
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Expanded
+    {
+        get => _expanded;
+        set { _expanded = value; Invalidate(); }
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hover = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hover = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        double scale = DeviceDpi / 96.0;
+
+        if (_hover && Enabled)
+        {
+            var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+            using GraphicsPath path = UiTheme.RoundedRect(bounds, Math.Max(3, (int)Math.Round(8 * scale)));
+            using var brush = new SolidBrush(Color.FromArgb(243, 244, 246));
+            g.FillPath(brush, path);
+        }
+
+        Size textSize = TextRenderer.MeasureText(Text, Font);
+        const int textLeft = 2;
+        var textRect = new Rectangle(textLeft, 0, Math.Max(1, textSize.Width + 2), Height);
+        TextRenderer.DrawText(g, Text, Font, textRect,
+            Enabled ? ForeColor : UiTheme.Idle,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+        int chevronWidth = Math.Max(6, (int)Math.Round(8 * scale));
+        int chevronHeight = Math.Max(3, (int)Math.Round(4 * scale));
+        int x = textLeft + textSize.Width + (int)Math.Round(6 * scale);
+        int centerY = Height / 2;
+        using var pen = new Pen(Enabled ? ForeColor : UiTheme.Idle, Math.Max(1f, (float)(1.4 * scale)));
+        if (_expanded)
+        {
+            g.DrawLines(pen, new[]
+            {
+                new Point(x, centerY + chevronHeight / 2),
+                new Point(x + chevronWidth / 2, centerY - chevronHeight / 2),
+                new Point(x + chevronWidth, centerY + chevronHeight / 2),
+            });
+        }
+        else
+        {
+            g.DrawLines(pen, new[]
+            {
+                new Point(x, centerY - chevronHeight / 2),
+                new Point(x + chevronWidth / 2, centerY + chevronHeight / 2),
+                new Point(x + chevronWidth, centerY - chevronHeight / 2),
+            });
+        }
+    }
+}
+
+/// <summary>状态圆点：小实心点，不带外圈，配合顶部状态文字使用。</summary>
 internal class StatusDot : Control
 {
     private Core.StatusTone _tone = Core.StatusTone.Idle;
@@ -223,7 +236,7 @@ internal class StatusDot : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
-        Size = new Size(14, 14);
+        Size = new Size(10, 10);
     }
 
     [DefaultValue(Core.StatusTone.Idle)]
@@ -241,10 +254,7 @@ internal class StatusDot : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var color = UiTheme.ToneColor(_tone);
-        using var halo = new SolidBrush(Color.FromArgb(40, color));
-        e.Graphics.FillEllipse(halo, 0, 0, Width - 1, Height - 1);
-        using var core = new SolidBrush(color);
-        e.Graphics.FillEllipse(core, 3, 3, Width - 7, Height - 7);
+        using var brush = new SolidBrush(UiTheme.ToneColor(_tone));
+        e.Graphics.FillEllipse(brush, 0, 0, Width - 1, Height - 1);
     }
 }
