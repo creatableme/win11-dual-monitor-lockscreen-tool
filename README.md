@@ -27,6 +27,15 @@ dotnet run --project src/DualLockScreen.Gui
 
 也可以直接运行 `src/DualLockScreen.Gui/bin/Release/net10.0-windows/DualLockScreen.exe`。
 
+正式构建（默认）不编入测试注入：`--test-*` / `--primary-set-*` 参数会被直接拒绝，
+模拟提权替身也不参与编译。异常场景验收需要单独构建测试版本（不进入安装包）：
+
+~~~powershell
+dotnet build src/DualLockScreen.Gui/DualLockScreen.Gui.csproj -c Release -p:EnableTestInjection=true
+~~~
+
+`--config-root` + `--apply-check` 的 16 项无界面自检在正式构建中保留。
+
 ### 便携 ZIP（自带 .NET 运行时）
 
 不需要装 .NET，解压即用：
@@ -46,7 +55,7 @@ ZIP 内只有一个顶层文件夹，放四个文件：`DualLockScreen.exe`（�
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1
 ```
 
-产物为 `dist\DualLockScreen-Setup-0.3.5-win-x64-offline.exe`。包内是主程序、按固定提交重建的
+产物为 `dist\DualLockScreen-Setup-0.4.0-win-x64-offline.exe`。包内是主程序、按固定提交重建的
 Microzello、VoidVolker 1.0.1.993（.NET 10 重建，LogonService 取自官方 7z）以及
 .NET 10.0.15 Desktop Runtime。33 个载荷文件全部列入 `checksums.sha256`，安装前逐项校验；
 证书、服务、组件文件与当前用户启动项会记录到 `C:\ProgramData\DualLockScreen\install-state.json`，

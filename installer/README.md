@@ -31,6 +31,11 @@
 - **故障注入不编入正式包**。正式构建不传 `-p:EnableFaultInjection=true`，
   `FaultInjection` 使用空实现，二进制中不存在 `test-faults.txt` / `LSW_TEST_*` /
   `delay-queued` 等入口。测试构建需单独发布，不进入安装包。
+- **主程序的测试注入同样不编入正式产物**。正式构建（默认）不定义 `TEST_INJECTION`：
+  `--test-*` / `--primary-set-*` 参数在解析前按前缀拒绝并返回退出码 2，
+  模拟提权替身 `Core/TestElevationRunners.cs` 不参与编译。测试构建需加
+  `-p:EnableTestInjection=true`，不进入安装包；`--config-root` + `--apply-check`
+  的 16 项自检在正式构建中保留。
 
 ## 安装流程
 
@@ -133,7 +138,7 @@ Microzello 的托盘不再承担壁纸设置或预览：
 3. 校验官方 VoidVolker 7z 的 SHA-256 后再解包；
 4. 用 .NET 10 重建 Microzello 与 VoidVolker；
 5. 组装 `work\offline-installer\payload`，生成 `checksums.sha256`；
-6. 编译 `installer\DualLockScreen.iss`，输出 `dist\DualLockScreen-Setup-0.3.5-win-x64-offline.exe`。
+6. 编译 `installer\DualLockScreen.iss`，输出 `dist\DualLockScreen-Setup-0.4.0-win-x64-offline.exe`。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-offline-installer.ps1

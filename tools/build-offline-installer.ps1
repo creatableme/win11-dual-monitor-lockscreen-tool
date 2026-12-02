@@ -214,11 +214,11 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
 
 Write-Host '[8/8] hashing installer...'
-$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.5-win-x64-offline.exe'
+$setup = Join-Path $OutputDir 'DualLockScreen-Setup-0.4.0-win-x64-offline.exe'
 Assert-File $setup
 $hash = Get-Sha256 $setup
 $sizeMb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.3.5-win-x64-offline.sha256.txt'
+$hashFile = Join-Path $OutputDir 'DualLockScreen-Setup-0.4.0-win-x64-offline.sha256.txt'
 "$hash *$(Split-Path $setup -Leaf)" | Set-Content -Path $hashFile -Encoding ascii
 
 Write-Host ''

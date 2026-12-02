@@ -15,11 +15,23 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <InvariantGlobalization>false</InvariantGlobalization>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
+    <Version>0.4.0</Version>
+    <AssemblyVersion>0.4.0.0</AssemblyVersion>
+    <FileVersion>0.4.0.0</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>双屏锁屏壁纸</Product>
     <Description>Windows 11 双屏锁屏壁纸工具：一张原图同时用于主屏与扩展副屏的锁屏。</Description>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- 测试构建：dotnet build -c Release -p:EnableTestInjection=true。
+         正式构建（默认）不定义该常量：test 前缀与 primary-set 前缀的注入参数、提权替身都不编入。 -->
+    <DefineConstants Condition="'$(EnableTestInjection)' == 'true'">$(DefineConstants);TEST_INJECTION</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableTestInjection)' != 'true'">
+    <!-- 模拟提权替身只属于测试构建，正式产物不包含。 -->
+    <Compile Remove="Core/TestElevationRunners.cs" />
+  </ItemGroup>
 
 </Project>

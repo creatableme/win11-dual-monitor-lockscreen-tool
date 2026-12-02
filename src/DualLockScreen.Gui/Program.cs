@@ -16,6 +16,18 @@ internal static class Program
             return 0;
         }
 
+#if !TEST_INJECTION
+        // 正式构建不编入模拟提权 / 模拟主屏写入 / 自动改选等注入入口：
+        // 收到这类参数时明确拒绝，避免“以为在做临时验证，实际走了真实写入”。
+        if (options.RejectedTestOptions.Count > 0)
+        {
+            NativeMethods.AttachConsole();
+            Console.Error.WriteLine("正式构建不接受测试注入参数：" + string.Join("、", options.RejectedTestOptions));
+            Console.Error.WriteLine("异常场景验收请使用 -p:EnableTestInjection=true 的测试构建；临时配置自检仍可用 --apply-check。");
+            return 2;
+        }
+#endif
+
         // 提权子进程入口：不初始化界面，只把固定路径的 VoidVolker 配置指向给定裁切图。
         // 这里刻意只传壁纸路径；--config-root 会被提权端拒绝，测试一律走普通权限路径。
         if (options.ElevatedMode)

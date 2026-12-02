@@ -12,6 +12,7 @@ public sealed class CliOptions
     public string? UserSetupPath { get; private set; }
     public string? MicrozelloPath { get; private set; }
 
+#if TEST_INJECTION
     /// <summary>仅验证用：在 --config-root 临时配置下模拟主屏设置结果（fail / fail-once / unconfirmed / unconfirmed-once）。</summary>
     public string? PrimarySetTestMode { get; private set; }
 
@@ -50,6 +51,13 @@ public sealed class CliOptions
 
     /// <summary>仅验证用：模拟启动预检场景（目前支持 no-secondary）。</summary>
     public string? TestStartup { get; private set; }
+#else
+    /// <summary>正式构建不编入模拟主屏写入：保持同一签名，但永远为空。</summary>
+    public string? PrimaryStatePath => null;
+
+    /// <summary>正式构建收到注入参数时记录下来，由 Program 直接拒绝启动。</summary>
+    public List<string> RejectedTestOptions { get; } = new();
+#endif
 
     /// <summary>仅验证/截图用：启动时展开「诊断详情」。</summary>
     public bool ExpandDiagnostics { get; private set; }
@@ -70,6 +78,16 @@ public sealed class CliOptions
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
+#if !TEST_INJECTION
+            // 正式构建不编入任何 test / primary-set 注入入口：按前缀识别并拒绝，
+            // 同时消费掉后面的值，避免它被误当成图片路径。
+            if (arg.StartsWith("--test-", StringComparison.Ordinal)
+                || arg.StartsWith("--primary-set-", StringComparison.Ordinal))
+            {
+                options.RejectTestOption(arg, Next(args, ref i));
+                continue;
+            }
+#endif
             switch (arg)
             {
                 case "--image":
@@ -109,6 +127,7 @@ public sealed class CliOptions
                 case "--demo-paths":
                     options.DemoPaths = true;
                     break;
+#if TEST_INJECTION
                 case "--primary-set-test":
                     options.PrimarySetTestMode = Next(args, ref i);
                     break;
@@ -149,6 +168,7 @@ public sealed class CliOptions
                 case "--test-startup":
                     options.TestStartup = Next(args, ref i);
                     break;
+#endif
                 case "--expand-diagnostics":
                     options.ExpandDiagnostics = true;
                     break;
@@ -165,6 +185,15 @@ public sealed class CliOptions
         return options;
     }
 
+#if !TEST_INJECTION
+    /// <summary>正式构建：记录被拒绝的测试注入参数（值一并消费掉，避免被误当成图片路径）。</summary>
+    private void RejectTestOption(string name, string? value)
+    {
+        RejectedTestOptions.Add(string.IsNullOrEmpty(value) ? name : name + " " + value);
+    }
+
+#endif
+
     private static string? Next(string[] args, ref int index)
     {
         if (index + 1 >= args.Length)
@@ -174,8 +203,11 @@ public sealed class CliOptions
         return args[++index];
     }
 
-    public static string HelpText =>
-        """
+    public static string HelpText
+    {
+        get
+        {
+            const string head = """
         双屏锁屏壁纸工具（图形界面）
 
         用法：
@@ -189,6 +221,20 @@ public sealed class CliOptions
           --result <文件>        apply-check 的 JSON 结果写入指定文件
           --screenshot <文件>    启动后自动截图并退出（用于交付界面截图）
           --demo-paths           截图时把本机用户目录显示为虚构路径（只影响显示文本）
+        """;
+            const string tail = """
+          --expand-diagnostics   仅验证/截图用：启动时展开「诊断详情」
+          --screenshot-diagnostics <文件>
+                                 仅截图用：导出完整诊断卡片 PNG，不受滚动视口裁切
+          --elevated-set-wallpaper <png>
+                                 提权子进程入口：只写固定路径的 VoidVolker 配置，
+                                 且只接受固定输出目录内的 PNG；不接受 --config-root
+          --user-setup <结果文件>  以当前登录用户身份写 Microzello 配置与启动项并拉起托盘，
+                                 结果写入指定 JSON（由安装器调用，不进入产品界面）
+          --micro-exe <路径>       --user-setup 使用的 Microzello 可执行文件
+        """;
+#if TEST_INJECTION
+            const string injection = """
           --primary-set-test <模式>
                                  仅与 --config-root 同用：模拟主屏结果，验证界面状态机。
                                  模式：fail / fail-once / unconfirmed / unconfirmed-once；
@@ -217,14 +263,11 @@ public sealed class CliOptions
           --test-secondary-image <图片>
                                  仅与 --config-root 同用：把这张图预载为副屏待应用
           --test-startup <模式>  仅验证用：模拟启动预检场景；目前支持 no-secondary
-          --expand-diagnostics   仅验证/截图用：启动时展开「诊断详情」
-          --screenshot-diagnostics <文件>
-                                 仅截图用：导出完整诊断卡片 PNG，不受滚动视口裁切
-          --elevated-set-wallpaper <png>
-                                 提权子进程入口：只写固定路径的 VoidVolker 配置，
-                                 且只接受固定输出目录内的 PNG；不接受 --config-root
-          --user-setup <结果文件>  以当前登录用户身份写 Microzello 配置与启动项并拉起托盘，
-                                 结果写入指定 JSON（由安装器调用，不进入产品界面）
-          --micro-exe <路径>       --user-setup 使用的 Microzello 可执行文件
         """;
+            return head + injection + tail;
+#else
+            return head + tail;
+#endif
+        }
+    }
 }

@@ -37,9 +37,11 @@ public sealed class MainForm : Form
     /// <summary>上一轮副屏返回 Cancelled：本轮已整体结束，主屏「未尝试」，不进入重试模式。</summary>
     private bool _lastPassCancelled;
 
+#if TEST_INJECTION
     // 仅验证用：一轮部分成功后自动只给未完成的一侧改选一次，模拟用户点该屏「换图」。
     private bool _reselectAfterPass;
     private bool _testReselectDone;
+#endif
 
     // 启动首次读回时，若主屏与副屏本来就是两张不同图，自动落在「分别设置」；
     // 用户之后手动切换模式就不再自动改，避免和用户意图打架。
@@ -104,6 +106,15 @@ public sealed class MainForm : Form
     private bool _wasMaximized;
     private bool _applying;
     private long _guardNotBefore;
+
+    /// <summary>
+    /// 跨屏 DPI 变化后要恢复的逻辑客户区尺寸（96 DPI 基准）。
+    /// WinForms 缩放窗口时按「整窗 × 比例」处理，非客户区在不同 DPI 下并不等比，
+    /// 200% → 100% 回程会得到 1123×564（原生 1136×599），内容被裁。
+    /// 进入 OnDpiChanged 时客户区还是旧 DPI 的像素，这里记下逻辑尺寸，停稳后按新 DPI 还原。
+    /// </summary>
+    private Size _dpiRestoreClientDip = Size.Empty;
+    private bool _dpiRestorePending;
 
     /// <summary>设计基准尺寸（96 DPI 下的逻辑像素）。AutoScaleMode.Dpi 会按实际 DPI 放大。</summary>
     private static readonly Size DesignClientSize = new(1120, 560);
@@ -227,18 +238,20 @@ public sealed class MainForm : Form
     /// </summary>
     private ApplyService CreateApplyService(CliOptions options)
     {
-        if (!_context.IsTemporary || string.IsNullOrWhiteSpace(options.ElevationTestMode))
+#if TEST_INJECTION
+        if (_context.IsTemporary && !string.IsNullOrWhiteSpace(options.ElevationTestMode))
         {
-            return new ApplyService(_context);
+            return options.ElevationTestMode switch
+            {
+                "cancel-rollback-fail" => new ApplyService(
+                    _context, new CancelWithRollbackFailureRunner(_context.MicrozelloConfigPath), _ => true),
+                "fail-once" => new ApplyService(_context, new FailOnceElevationRunner(_context), _ => true),
+                _ => new ApplyService(_context, new CancelElevationRunner(), _ => true),
+            };
         }
+#endif
 
-        return options.ElevationTestMode switch
-        {
-            "cancel-rollback-fail" => new ApplyService(
-                _context, new CancelWithRollbackFailureRunner(_context.MicrozelloConfigPath), _ => true),
-            "fail-once" => new ApplyService(_context, new FailOnceElevationRunner(_context), _ => true),
-            _ => new ApplyService(_context, new CancelElevationRunner(), _ => true),
-        };
+        return new ApplyService(_context);
     }
 
     /// <summary>
@@ -300,8 +313,15 @@ public sealed class MainForm : Form
     /// </summary>
     private void ClampIfSettled()
     {
-        if (IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal)
+        if (IsDisposed || !IsHandleCreated)
         {
+            return;
+        }
+
+        if (WindowState != FormWindowState.Normal)
+        {
+            // 最大化/最小化时不做客户区恢复；丢掉待恢复标记，避免还原后套用跨屏前的旧尺寸。
+            _dpiRestorePending = false;
             return;
         }
 
@@ -328,7 +348,28 @@ public sealed class MainForm : Form
         _adjustingWindow = true;
         try
         {
-            Size target = new(Math.Min(Width, (int)(workArea.Width * 0.96)), Math.Min(Height, (int)(workArea.Height * 0.94)));
+            Size target = Size;
+
+            // 跨屏缩放后把客户区恢复成跨屏前的逻辑尺寸：WinForms 按整窗等比缩放，
+            // 非客户区不随比例走，200% → 100% 会少 13×35 像素，右侧状态和底部按钮因此被裁。
+            if (_dpiRestorePending && _dpiRestoreClientDip.Width > 0 && _dpiRestoreClientDip.Height > 0)
+            {
+                _dpiRestorePending = false;
+
+                int ncWidth = Math.Max(0, Width - ClientSize.Width);
+                int ncHeight = Math.Max(0, Height - ClientSize.Height);
+                Size wanted = ScaleDip(_dpiRestoreClientDip, DeviceDpi);
+                int clientWidth = Math.Clamp(wanted.Width, 1, Math.Max(1, workArea.Width - ncWidth));
+                int clientHeight = Math.Clamp(wanted.Height, 1, Math.Max(1, workArea.Height - ncHeight));
+                target = new Size(clientWidth + ncWidth, clientHeight + ncHeight);
+                _dpiRestoreClientDip = Size.Empty;
+            }
+
+            // 再叠加「不超过工作区 96% × 94%」的常规上限。
+            target = new Size(
+                Math.Min(target.Width, (int)(workArea.Width * 0.96)),
+                Math.Min(target.Height, (int)(workArea.Height * 0.94)));
+
             bool resized = target != Size;
             if (resized)
             {
@@ -361,11 +402,24 @@ public sealed class MainForm : Form
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
+        // 进入回调时客户区还是旧 DPI 的像素值（DeviceDpi 已切成新值），按旧 DPI 换算成逻辑尺寸。
+        // 连续跨屏时保留第一次记下的基准，避免来回拖动把尺寸越缩越小。
+        if (!_dpiRestorePending && ClientSize.Width > 0 && ClientSize.Height > 0)
+        {
+            _dpiRestoreClientDip = new Size(
+                (int)Math.Round(ClientSize.Width * 96.0 / e.DeviceDpiOld),
+                (int)Math.Round(ClientSize.Height * 96.0 / e.DeviceDpiOld));
+        }
+
+        _dpiRestorePending = true;
+
         // 缩放前先静默：这段时间里不要再改预览高度，否则每次排版都会被缩放打断重来。
         _guardNotBefore = Environment.TickCount64 + 400;
 
+        // 这里刻意不对整棵控件树 SuspendLayout：嵌套 TableLayoutPanel 里的 AutoSize 标签
+        // 会因此跳过一次重算，DPI 缩小后尺寸只剩一半（「主屏」「待应用」文字被裁）。
+        // 实测不挂起时 base.OnDpiChanged 本身仍只需 ~25ms，性能不受影响。
         SuspendLayout();
-        SuspendTree(this);
         bool autoScroll = _scroll?.AutoScroll ?? false;
         if (_scroll is not null)
         {
@@ -384,7 +438,6 @@ public sealed class MainForm : Form
                 _scroll.AutoScroll = autoScroll;
             }
 
-            ResumeTree(this);
             ResumeLayout(false);
         }
 
@@ -435,25 +488,6 @@ public sealed class MainForm : Form
         ScheduleWindowGuard();
     }
 
-    /// <summary>缩放期间把整棵控件树的布局都挂起，避免每个子控件各自排一次版。</summary>
-    private static void SuspendTree(Control root)
-    {
-        foreach (Control child in root.Controls)
-        {
-            child.SuspendLayout();
-            SuspendTree(child);
-        }
-    }
-
-    private static void ResumeTree(Control root)
-    {
-        foreach (Control child in root.Controls)
-        {
-            ResumeTree(child);
-            child.ResumeLayout(false);
-        }
-    }
-
     protected override CreateParams CreateParams
     {
         get
@@ -463,6 +497,24 @@ public sealed class MainForm : Form
             parameters.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
             return parameters;
         }
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+
+        // WinForms 在非 96 DPI 首次创建窗口时，客户区会比设计尺寸略小（实测 200% 下少 20×64），
+        // 窗口偏小会让预览底部「换图」行贴边、回程后更明显。这里先把客户区拉回设计尺寸，
+        // 后面的跨屏恢复才有正确基准。100% 下本来就是设计尺寸，不会产生变化。
+        ClientSize = ScaleDip(DesignClientSize, DeviceDpi);
+    }
+
+    /// <summary>把 96 DPI 基准的逻辑尺寸换算成当前 DPI 的像素尺寸。</summary>
+    private static Size ScaleDip(Size dip, int dpi)
+    {
+        return new Size(
+            (int)Math.Round(dip.Width * dpi / 96.0),
+            (int)Math.Round(dip.Height * dpi / 96.0));
     }
 
     protected override void OnShown(EventArgs e)
@@ -544,15 +596,18 @@ public sealed class MainForm : Form
     private void ApplyStartupImagePreset()
     {
         bool temporary = _context.IsTemporary;
+#if TEST_INJECTION
         if (temporary && _options.TestModeSeparate)
         {
             _mode = SelectionMode.Separate;
             _modeSwitch.SelectedIndex = 1;
         }
+#endif
 
         if (temporary)
         {
             bool loaded = false;
+#if TEST_INJECTION
             if (!string.IsNullOrWhiteSpace(_options.TestPrimaryImagePath))
             {
                 LoadImageFor(primary: true, _options.TestPrimaryImagePath!);
@@ -563,6 +618,7 @@ public sealed class MainForm : Form
                 LoadImageFor(primary: false, _options.TestSecondaryImagePath!);
                 loaded = true;
             }
+#endif
             if (!loaded && !string.IsNullOrWhiteSpace(_options.ImagePath))
             {
                 LoadImage(_options.ImagePath!);
@@ -1407,8 +1463,11 @@ public sealed class MainForm : Form
         (_primary, _secondary, _secondaryCandidates) = DisplayLayout.Split(_displays);
 
         // 仅验证用：不拔屏，直接模拟“未检测到副屏”，用于启动预检文案验收。
-        bool simulateNoSecondary = string.Equals(
+        bool simulateNoSecondary = false;
+#if TEST_INJECTION
+        simulateNoSecondary = string.Equals(
             _options.TestStartup, "no-secondary", StringComparison.OrdinalIgnoreCase);
+#endif
         if (simulateNoSecondary)
         {
             _secondary = null;
@@ -1515,7 +1574,11 @@ public sealed class MainForm : Form
 
         _modeLabel.Text =
             $"{_context.ModeLabel} · {(_mode == SelectionMode.Same ? "两屏同图" : "分别设置")}"
+#if TEST_INJECTION
             + (_context.IsTemporary ? " · 主屏写模拟状态" : " · 主屏写 Windows 锁屏图");
+#else
+            + " · 主屏写 Windows 锁屏图";
+#endif
         _toolTip.SetToolTip(_modeLabel,
             "Microzello 配置：" + _paths.Format(_context.MicrozelloConfigPath)
             + "\nVoidVolker 配置：" + _paths.Format(_context.VoidVolkerConfigPath));
@@ -1651,7 +1714,11 @@ public sealed class MainForm : Form
         string status = problem
             ? "配置已读取，但部分壁纸无法确认（详情见诊断）；可点「换图」重新选择。"
             : snapshot.IsTemporary
+#if TEST_INJECTION
                 ? "已读取临时配置（主屏读模拟状态）；点「换图」选择原图后可应用。"
+#else
+                ? "已读取临时配置（只读）；正式构建不做主屏模拟，请用 --apply-check 自检。"
+#endif
                 : any
                     ? "已读取当前配置（只读）；点「换图」选择一张原图后可应用。"
                     : "没有读到当前配置；点「换图」选择原图，或检查组件配置。";
@@ -2520,7 +2587,9 @@ public sealed class MainForm : Form
 
         _applying = true;
         _lastPassCancelled = false;
+#if TEST_INJECTION
         _reselectAfterPass = false;
+#endif
         _applyButton.Enabled = false;
         _lockButton.Enabled = false;
         UpdateActionState();
@@ -2620,7 +2689,9 @@ public sealed class MainForm : Form
                 _imageName.Text = "部分完成：" + BuildPendingName();
                 _imageMeta.Text = "已成功的一侧保持已应用结果；点「重试未完成」，或只给未成功的一侧「换图」后重新应用。";
                 SetStatus(BuildRetryStatus(), StatusTone.Warning);
+#if TEST_INJECTION
                 _reselectAfterPass = true;
+#endif
             }
 
             ShowPassMessages(doPrimary, doSecondary, outcome, primary);
@@ -2642,11 +2713,14 @@ public sealed class MainForm : Form
                 UseWaitCursor = false;
                 _lockButton.Enabled = true;
                 UpdateActionState();
+#if TEST_INJECTION
                 ApplyTestReselection();
+#endif
             }
         }
     }
 
+#if TEST_INJECTION
     /// <summary>
     /// 仅验证用：一轮部分成功后，模拟用户点未完成那一屏的「换图」。
     /// 调用的是与界面「换图」完全相同的 SelectImage 路径，只执行一次；
@@ -2670,6 +2744,8 @@ public sealed class MainForm : Form
             LoadImageFor(primary: false, _options.ReselectSecondaryPath!);
         }
     }
+
+#endif
 
     /// <summary>副屏取消：主屏明确写「未尝试」，回滚有问题也不粉饰。</summary>
     private void ShowCancelledResults(bool doPrimary, ApplyOutcome outcome)
@@ -2884,6 +2960,7 @@ public sealed class MainForm : Form
         UseWaitCursor = true;
         try
         {
+#if TEST_INJECTION
             if (_context.IsTemporary)
             {
                 _primarySel.Attempts++;
@@ -2905,6 +2982,16 @@ public sealed class MainForm : Form
                 }
                 return result;
             }
+#else
+            if (_context.IsTemporary)
+            {
+                // 正式构建不编入模拟主屏写入：临时配置下既不碰真实锁屏接口，也不伪造成功。
+                return new PrimarySetResult(
+                    PrimarySetState.Error,
+                    "正式构建不支持临时配置下的界面写入",
+                    "临时配置只用于测试构建的界面验收；正式构建请直接使用真实配置，或用 --apply-check 无界面自检。");
+            }
+#endif
 
             return await PrimaryLockScreen.SetImageAsync(imagePath);
         }
@@ -2917,6 +3004,7 @@ public sealed class MainForm : Form
         }
     }
 
+#if TEST_INJECTION
     /// <summary>仅验证用：记录主屏接口的每次调用（临时配置下即模拟调用）。</summary>
     private void AppendPrimaryCallLog(string imagePath)
     {
@@ -2942,6 +3030,9 @@ public sealed class MainForm : Form
         }
     }
 
+#endif
+
+#if TEST_INJECTION
     /// <summary>仅验证用：把「当前主屏锁屏图」写进模拟状态文件，供关闭重开读回 A 图。</summary>
     private void WritePrimaryState(string imagePath)
     {
@@ -2966,6 +3057,9 @@ public sealed class MainForm : Form
         }
     }
 
+#endif
+
+#if TEST_INJECTION
     /// <summary>
     /// 仅验证用：在主屏等待期间延迟调用一次 LoadImage，模拟用户此时选图/拖图。
     /// 正常运行时没有 --test-select-during-apply，不会启动计时器。
@@ -2991,6 +3085,9 @@ public sealed class MainForm : Form
         timer.Start();
     }
 
+#endif
+
+#if TEST_INJECTION
     private static PrimarySetResult SimulatePrimaryResult(string mode, int attempt)
     {
         bool success = mode switch
@@ -3018,6 +3115,8 @@ public sealed class MainForm : Form
                 "模拟主屏设置失败",
                 "测试模式：未调用真实锁屏接口。");
     }
+
+#endif
 
     /// <summary>
     /// 全部成功后：清理两侧「待应用」，释放待应用图片，再只读刷新当前配置。
